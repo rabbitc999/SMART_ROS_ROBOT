@@ -57,13 +57,32 @@ void Task_QueueEnqueue(Task_T *taskPtr)
  */
 Task_T *Task_QueueDequeue(void)
 {
+    Task_T *taskPtr;
+
+    /* 空判断必须在临界区内：本函数在主循环里跑，而 Task_Tick 在 TIM7 中断里
+       调用 Task_QueueEnqueue 改同一组下标。原实现先判断再关中断，中断恰好插在
+       中间时队列状态已经变了，会读到过期槽位里的野指针，随后被当作 Task_T*
+       传入 Task_RunTask，读出的 callback 是垃圾值，BLX 跳进 RAM 触发
+       UNDEFINSTR -> HardFault（2026-11-30 实测现场：PC=0x200177C8）。 */
+    TASK_DISABLE_TIMER_IRQ();
+
     if (s_TaskList.runQueneFirst == s_TaskList.runQueneRear) {
+        TASK_ENABLE_TIMER_IRQ();
         return NULL; /* 队列为空 */
     }
 
-    TASK_DISABLE_TIMER_IRQ();
+    taskPtr = s_TaskList.runQuene[s_TaskList.runQueneFirst];
 
-    Task_T *taskPtr = s_TaskList.runQuene[s_TaskList.runQueneFirst];
+    /* 双重保险：槽位里若不是 taskPool 内的合法指针，视为队列损坏，直接丢弃该槽。
+       任务池是连续数组，指针减去首地址后必须小于 TASK_MAX_COUNT。 */
+    if ((taskPtr < &s_TaskList.taskPool[0]) ||
+        (taskPtr >= &s_TaskList.taskPool[TASK_MAX_COUNT])) {
+        s_TaskList.runQuene[s_TaskList.runQueneFirst] = NULL;
+        s_TaskList.runQueneFirst = (s_TaskList.runQueneFirst + 1) % (TASK_MAX_COUNT + 1);
+        TASK_ENABLE_TIMER_IRQ();
+        return NULL;
+    }
+
     s_TaskList.runQueneFirst = (s_TaskList.runQueneFirst + 1) % (TASK_MAX_COUNT + 1);
     taskPtr->isInMsgQuene = 0; /* 标记已出队 */
 

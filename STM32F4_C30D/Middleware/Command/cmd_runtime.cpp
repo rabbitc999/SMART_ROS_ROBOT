@@ -105,9 +105,15 @@ public:
         return 1;
     }
 
+    /* First byte of a text-protocol line. '$' must be accepted: every variable
+     * reference and therefore every assignment ("$x := 5") starts the line
+     * with it. Dropping it made the line arrive without its leading '$', which
+     * surfaced as "unknown command: x" - with no hint about where the '$' went.
+     * Accepting it here is enough on its own; no client-side prefix needed. */
     static bool textStart(uint8_t byte)
     {
-        return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || byte == '_';
+        return (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') ||
+               byte == '_' || byte == '$';
     }
 
     uint8_t feed(uint8_t port, const uint8_t *data, size_t bytes, bool strict)

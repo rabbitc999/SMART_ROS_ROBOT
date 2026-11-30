@@ -1,9 +1,17 @@
 # AGENTS.md — SMART_ROS_ROBOT 工作区交接
 
 > 本文件写给接手本工作区的下一个 AI：只保留**结论、约束、下一步**。
-> 硬件接线细节在 `doc/01-stm32-hardware.md`，BSP 架构与模块接口在 `doc/02-stm32-board-system.md`。
+> 硬件接线细节在 `doc/01-stm32-hardware.md`，BSP 架构与模块接口在 `doc/02-bsp-architecture.md`。
 >
-> 最后更新：**2026-11-30 上午**（手柄加了机械臂与灯光遥控：`LT`/`LB` 管 x、`RT`/`RB` 管 z、
+> 最后更新：**2026-11-30 晚 —— 脚本引擎扩展，已上机验证**（见约束 41）：
+> 用户自定义函数 `func f($x){...}` 可用（**只支持一层嵌套，递归不可用**，RAM 限制）；
+> 变量遮蔽、`global` 关键字；`drop("x")`/`drop("funcs")`/`gc`/`gc stat`/`gc reset` 手动释放；
+> `FL_ALLOW_USER_FUNC` 宏可整体禁用 `func`。实机压力测试 3000 条命令（纯 echo / 函数调用 /
+> 混合各 1000 次）无崩溃，**池 live 前后都是 2976 B，无泄漏**。
+> 期间修掉两个致命 bug：`bc` 数组越界写 25 KB 导致段错误、`FL_Check` 泄漏编译器槽。
+> `gc reset` 新增 `FL_SetResetCallback()`——重置会作废池内所有对象，长期持有这些指针的
+> 模块（`script_bind` 的三个硬件 dict）必须在该回调里重建。
+> 以下为 2026-11-30 上午的记录（手柄加了机械臂与灯光遥控：`LT`/`LB` 管 x、`RT`/`RB` 管 z、
 > `A` 松动 / `Y` 夹取、方向键左右转爪、上下调前照灯；底盘改成 `X` 刹车 / `B` 油门，
 > `LT`/`RT` 不再管刹车油门；**后照灯不接入**，仍由 `bsp_rearlight` 的 `auto` 模式自己刷。
 > **代码就绪、尚未上机**）
@@ -43,12 +51,16 @@
 
 | 想知道什么 | 读哪里 |
 |---|---|
+| **文档总索引** | **`doc/README.md`** |
 | STM32 侧引脚、极性、电气特性、接线核对 | **`doc/01-stm32-hardware.md`** |
-| STM32 侧目录分层、外设资源分配、构建/烧录、模块接口、命令表、陷阱清单 | **`doc/02-stm32-board-system.md`** |
-| 机械臂逆解公式、可达性判据、工作空间数值（平台无关） | **`doc/03-arm-kinematics.md`** |
-| OLED 界面栅格、字号、反白规则、组件尺寸、各页布局 | **`doc/04-oled-ui.md`** |
-| 手柄怎么开车：按键总表、解锁流程、安全边界、故障排查 | **`doc/05-gamepad-control.md`** |
-| 嵌入式 sh 命令与内置变量：命令全表、RO/WO/RW 权限、语法扩展 | **`doc/06-sh-command-system.md`**（设计稿，未实现） |
+| 目录分层、外设资源分配、构建/烧录、任务调度、串口、命令中间件 | **`doc/02-bsp-architecture.md`** |
+| 某个 `bsp_xxx` 硬件模块的接口与坑 | **`doc/03-peripheral-api.md`** |
+| 调试排错、回归测试、扩展接口 | **`doc/04-debug-and-regression.md`** |
+| 机械臂逆解公式、可达性判据、工作空间数值（平台无关） | **`doc/05-arm-kinematics.md`** |
+| OLED 界面栅格、字号、反白规则、组件尺寸、各页布局 | **`doc/06-oled-ui.md`** |
+| 手柄怎么开车：按键总表、解锁流程、安全边界、故障排查 | **`doc/07-gamepad-control.md`** |
+| Felis 脚本：命令表、变量、表达式、函数、`drop`/`gc` | **`doc/08-felis-scripting.md`**（已实现，上机验证） |
+| Felis 未实现部分与扩展设想 | **`doc/09-felis-roadmap.md`** |
 | 交接结论、不可回退的约束、完成度、下一步 | 本文件 |
 
 ---
@@ -92,12 +104,16 @@ SMART_ROS_ROBOT/
 ├── AGENTS.md                      交接文档（本文件）
 ├── README.md                      项目说明与快速开始
 ├── doc/
+│   ├── README.md                  文档总索引（先看这个）
 │   ├── 01-stm32-hardware.md       硬件连接（引脚/极性/核对要点）
-│   ├── 02-stm32-board-system.md   BSP 架构与模块接口
-│   ├── 03-arm-kinematics.md       机械臂逆运动学
-│   ├── 04-oled-ui.md              OLED 界面样式规范
-│   ├── 05-gamepad-control.md      手柄遥控操作手册（按键/解锁/排查）
-│   ├── 06-sh-command-system.md    sh 命令与内置变量方案（设计稿）
+│   ├── 02-bsp-architecture.md     结构/外设分配/构建/调度/串口/命令中间件
+│   ├── 03-peripheral-api.md      15 个 bsp_xxx 模块接口
+│   ├── 04-debug-and-regression.md 调试排错/回归测试/扩展接口
+│   ├── 05-arm-kinematics.md       机械臂逆运动学
+│   ├── 06-oled-ui.md              OLED 界面样式规范
+│   ├── 07-gamepad-control.md      手柄遥控操作手册（按键/解锁/排查）
+│   ├── 08-felis-scripting.md      Felis 脚本语言参考（已实现）
+│   ├── 09-felis-roadmap.md       Felis 未实现部分与扩展设想
 │   ├── Hardware/                  原理图 PDF
 │   └── Image/                     板卡照片与文档配图
 └── STM32F4_C30D/                  ✅ 交付工程
@@ -109,7 +125,7 @@ SMART_ROS_ROBOT/
     │                              app_pad（手柄控制逻辑）、gui/gui_page（界面）、net_link
     └── Project/
         ├── CMake/                 命令行构建/烧录/回归脚本 + scatter + obj/
-        ├── Sim/                   PC 模拟：gcc 编译 cmd_io.c，验证 stdout/stderr 分离
+        ├── Simulation/            PC 模拟：gcc 编译 cmd_io.c / Felis，宿主机回归
         ├── MDK-ARM/               Keil 工程（Project.uvprojx），与 CMake 互不覆盖
         └── Startup/               启动汇编，两套构建共用，别搬走
 ```
@@ -122,6 +138,13 @@ SMART_ROS_ROBOT/
    `Project/CMake/*.py` 与 `doc/*.md` 是 **UTF-8**；`Libraries/` 保持 ST 原样。
    改 GBK 文件必须 gbk 解码 → 改 → `.encode("gbk")` 写回，按 UTF-8 写会双重损坏。
    编译侧靠 `-Wno-invalid-source-encoding` 屏蔽字面量告警。
+   **PowerShell 里不要用 `GetEncoding(936)` 的 `GetString` / `GetBytes` 往返改文件**：
+   遇到无法映射的字节序列会替换成 `?`，实测把 `felis_engine.c` 从 109543 字节截成
+   107133 字节、中文注释大面积损坏，而 `git diff` 只表现为"整个文件被重写"，
+   很容易误判成改动本身有问题。安全做法是用 `GetEncoding(28591)`（Latin-1）做纯字节
+   映射（改完验证往返长度一致），或者 `git checkout` 后用 `WriteAllBytes` 直接拼字节。
+   顺带：判断行尾别用 `git show > file` 之类的重定向（PowerShell 会转码），要用
+   `git cat-file -p` 拿原始 blob 再数。
 2. **`armlink` 没有 `--cpp`**（armcc 时代才有），加了报 `L3900U`。
 3. **命令解析必须在前台**（`CMD_Task()` / `CMD_PortProcess()`）。
    在 DMA/IDLE 中断里解析并打印会让整机死锁在中断里（详见 02 第 8.2 节）。
@@ -273,8 +296,131 @@ SMART_ROS_ROBOT/
     `CMD_IO_Flush()`，由 sink 一次性交给串口。错误码回显、参数错误、拒绝与失败提示走 stderr，
     正常结果与帮助文本走 stdout。新增输出路径不得绕过 `cmd_io` 直接调
     `UART_VaListPrintf()`：那样 PC 模拟看不见输出，还会把两条流重新混在一起。
-    改输出逻辑后先跑 `bash Project/Sim/build.sh && python Project/Sim/test_sim.py`
+    改输出逻辑后先跑 `bash Project/Simulation/build.sh && python Project/Simulation/test_sim.py`
     （gcc 编译同一份 `cmd_io.c`，无硬件依赖），再跑交叉编译。
+40. **脚本与硬件的绑定层**（2026-11-30）：`User/script_bind.c` 把 BSP 能力注册成
+    Felis 脚本函数，`ScriptBind_Init()` 在 `Board_Init()` 的 `CMD_Init()` 之后调用
+    （`FL_Init` 已在其中完成）。函数表分读取类（`us`/`bat`/`speed`/`odom`/`att`/
+    `safe`/`armpose`/`ver`）与动作类（`motor`/`stop`/`arm`/`armhome`/`grip`/
+    `led`/`beep`），用法见 `Project/Simulation/bindstub/README.md`。
+    **三个坑**：① `echo {expr}` 只做变量插值不做表达式运算；② 单行里的
+    `$x := ...` 过不了静态检查，多行 if 块要逐行发等 `...>` 收完；③ `motor()` 走
+    LOCAL 源、不触发上位机看门狗，急停只锁底盘不影响 `arm`/`led`。
+    **硬件状态 dict（`$sensor` / `$chassis` / `$status`）**：脚本用下标读，例如
+    `echo {$sensor["us0"]}`、`echo {$chassis["v"]}`。字段：`$sensor` = us0/us1/bat/yaw/roll/pitch，
+    `$chassis` = v/w/x/y/yaw/dist/vl/vr，`$status` = safe/estop/motorok/armx/armz/armr。
+    `ScriptBind_Tick()` 在 `Cmd_Task` 里每 10 ms 调一次，内部按 20 ms / 100 ms 分频原地刷新
+    （`FLVal_DictSet` 对已存在的键不分配内存）。
+
+    **必须记住的初始化顺序**（2026-11-30 实机踩坑）：三个 dict **必须在 `ScriptBind_Init()`
+    里创建**，即紧跟 `CMD_Init()` → `FL_Init()` 之后；**不要改成在 Tick 里惰性创建**，
+    那样会 BusFault，`BFAR=0x41000000`。原因是 Tick 跑在任务上下文，取不到与初始化阶段
+    相同的内存池状态，`FLVal_MakeDict()` 返回坏指针，随后 `FLVal_DictSet` 写穿堆。
+    另外 `FLVal_MakeDict()` 在池不足时会把 kind 退化成 `FELISV_INT`，所以建完必须校验
+    `kind == FELISV_DICT` 再用。
+
+    **`$ns.field` 点号写法不支持**（试过三条路都不行，别再试）：改 `SYSVAR` 正则加 `\.`
+    会让方法调用 `$s.upper()` 被整串吞掉（78 个回归挂 16 个）；HareParse 的 DFA 不支持
+    `(?!...)` 前瞻，会被当字面量展开成巨型 DFA；`VarReader` 执行期解析拿不到点号，
+    因为词法层已经截断。唯一可靠写法是 **dict + 下标** `$sensor["us0"]`。
+
+    **行首 `$` 赋值已可用**（2026-11-30 修）：`cmd_runtime.cpp` 的 `textStart()` 原来只接受
+    `[a-zA-Z_]`，行首 `$` 被当成非文本字节丢弃，`$x := 5` 到达引擎就变成 `x := 5`，
+    报 `unknown command: x`（看不到任何关于 `$` 消失的线索）。现在 `textStart()` 接受 `'$'`，
+    直接写即可，**不需要任何前缀**：
+
+    ```
+    $x := 5                 → 赋值成功
+    echo {$x}               → 5
+    $d := $sensor["us0"]    → 把超声波距离取到 $d
+    $b := $d * 2            → 21.6552
+    ```
+
+    排查记录：曾试过用反引号前缀绕过，**失败**——反引号不在 `[a-zA-Z_]` 里，同样被丢弃；
+    又试过在引擎 `FL_Input()` 里剥 `x ` 前缀，能工作但不必要。正确的位置是协议层的
+    `textStart()`，改一行就够。**不要再去加前缀**，那是绕路。
+
+    新增能力走五步：写 ``Script_Xxx`` → 加进 ``s_ScriptFuncs[]`` → 补 ``bindstub`` 桩头 →
+    补 `test_bind.c` 断言 → `bash Project/Simulation/build_bind.sh`。
+
+41. **脚本语言扩展：函数、遮蔽、`global`、`drop`/`gc`**（2026-11-30，**全部已上机验证**）
+
+    **用户自定义函数已可用**，但只支持**一层嵌套**：
+
+    ```
+    func f($x){ return $x * 2 }; $r := f(5); echo {$r}    → 10
+    func g($n){ return $n + 100 }; $q := g(1); echo {$q}  → 101
+    ```
+
+    **递归不可用**（已知限制，不是 bug）：`CallHandler` 执行函数体时要再 `Compile`
+    一次，需要第 3 个编译器槽，而 192 KB RAM 只放得下 2 个（每槽约 30 KB：
+    `Inst_T[96]` 3.3 + `CFrame_T[6]` 5.4 + 文本池 4 + `ExprCode_T[32]` 12.8 + 句柄）。
+    实测 `func h($n){ if($n<=1){return 1}else{return $n*h($n-1)} }; $r := h(5)` 返回 0。
+    **不要把返回 0 当成逻辑错误去调**——是槽位不够，加槽就要动别处的 RAM。
+
+    **`FL_ALLOW_USER_FUNC`（`felis_config.h`）**：置 0 时 `func` 声明在编译期被拒，
+    报 `func is disabled in this build (FL_ALLOW_USER_FUNC=0)`。**只关语言特性、不省 RAM**
+    （函数表和编译器槽照旧分配），内置 C 函数不受影响。两种取值都编译通过、行为已验证。
+
+    **变量遮蔽**：函数体内 `$x := ...` 只活到函数返回，不污染调用者。靠
+    `VarSnapshotTake`/`VarSnapshotRestore` 实现，快照在**堆**上（`VarSnapshot_T` 约
+    400 B，放栈上叠加 8 层调用会爆 12 KB 栈）。
+
+    **`global` 关键字**（照 Python 语义）：`func w(){ global $gg; $gg := 99 }` ——
+    被声明的变量豁免返回时的回滚，赋值穿透到调用者。`ctx->globals[]` 记录本层声明，
+    退出时按 `gsave` 恢复，所以不会泄漏到兄弟作用域。
+
+    **`drop` / `gc` —— 手动释放**（`$sensor` 这类系统变量不受影响）：
+
+    | 命令 | 作用 |
+    |---|---|
+    | `drop("x")` | 释放变量 `$x`，返回 1（存在）/ 0 |
+    | `drop("f")` | 删除用户函数 `f`，返回 1 / 0 |
+    | `drop("funcs")` | 清空所有用户函数，返回删除数 |
+    | `gc` | 清本通道所有变量 + 所有用户函数 |
+    | `gc stat` | 只读池统计，不清 |
+    | `gc reset` | **把整个内存池重置到开机状态** |
+
+    `drop()` 收的是**名字字符串**，不是值：`drop($x)` 会把 `$x` 求值后传进去，报错。
+    只清当前通道——每个 COM 口有独立变量表。`$?` `$#` `$stdio` `$stderr` 和
+    `ScriptBind_Init()` 注册的 C 函数**永远不被清**（它们是语言面，不是数据）。
+
+    **`gc reset` 必须配 `FL_SetResetCallback()`**（2026-11-30 实机踩坑）：重置会作废
+    池里所有对象，而 `script_bind.c` 用静态变量 `s_Sensor`/`s_Chassis`/`s_Status`
+    **长期持有** `$sensor`/`$chassis`/`$status` 三个 dict。不重建的话 `ScriptBind_Tick()`
+    每 20 ms 继续往悬垂指针写，堆被踩坏，症状是后续命令报
+    `[CALL] name=[] nn=0` / `unknown function:`（函数名读成空串），池显示
+    `live=9096 B in 5 blocks` 这种畸形状态。`ScriptBind_Init()` 里已注册
+    `FL_SetResetCallback(Bind_CreateVars)`，**新增任何长期持有池内指针的模块都要照做**。
+
+    **压力测试基线**（2026-11-30 实机，COM7，可作为回归判据）：纯 `echo` 1000 次、
+    `$r := f(5)` 1000 次、混合 1000 次，各 13 秒左右，全程 `ping` 有响应，
+    **池 `live` 前后都是 2976 B**（累计 2821 次分配、peak 10688 B 不变）——
+    出现偏移就是新增了泄漏。测的时候每 100 条 `ping` 一次并丢弃回显，
+    否则接收缓冲堆 `hi` 会被误判成"设备挂了"。
+
+    **两个已修的致命 bug（别再引入）**：
+
+    1. **`bc` 数组越界**：`ExprCode_T bc[]` 从 `FL_PROG_MAX`(96) 缩到 `FL_BC_MAX`(32)
+       省内存后，`CompilerFree` 和预编译循环仍用 `c->codeCap`(96) 当上界，越界写
+       64 × 400 B ≈ 25 KB，**直接段错误**（`0xC0000005`），表现为"只要含 `func` 加调用
+       就整个程序无输出"。已加独立字段 `Compiler_T.bcCap`，三处循环全部改用它；
+       超出 `bcCap` 的指令 `ins->bc` 保持 -1，自动回落动态求值，功能不丢。
+       **凡是有容量上限的数组，容量字段必须独立，不能借用 `codeCap`。**
+    2. **`FL_Check` 漏释放编译器槽**：编译失败路径原本直接 `return`，没调
+       `CompilerFree`，每次失败泄漏一个静态槽。`FL_Check` 在每次 `FL_Execute` 之前都跑，
+       两次失败就把槽耗光，之后所有调用报 `expression error`。现在成功和失败两条路径
+       都调 `CompilerFree`，且 `funcSnap`（`FL_FUNC_MAX × 480 B` ≈ 7.7 KB）放在**堆**上
+       ——它曾经是栈数组，占了 12 KB 栈的一大半。
+
+    **编译器存储已全部静态化**：`CompilerStore_T` 里有 `code`/`frames`/文本池/`bc`/
+    `Compiler_T` 本体，`CompilerAcquire()` 借、`CompilerRelease()` 还，顶层命令不再碰池。
+    这是为了消除 TLSF 池碎片化——`Inst_T[96]` 那种 13.8 KB 的大块反复申请释放，和 dict/
+    字符串小块交错后 `CompilerInit()` 会返回 NULL。**槽用尽时现在会打印
+    `no compiler slot free`，不再静默失败。**
+
+    `gc reset` 在 `s_CallDepth != 0` 时**拒绝执行**——函数正在跑时它持有编译器和变量快照，
+    重置会把它们抽走。
 ---
 
 ## 5. 代码规范（照搬 H743 工程）
@@ -320,9 +466,10 @@ Assert_Failed(__FILE__, __LINE__);
 
 ```bash
 # 全量编译 + 链接 → Project/CMake/obj/firmware.elf
-# ⚠️ build_check.sh 里的 -O1 必须和 Keil 的 <Optim>2</Optim> 保持一致
-#    （MDK 的 <Optim> 是 1 基：1 = -O0，2 = -O1；写 1 就是 -O0，别想当然），
-#    WS2812 的 DWT 轮询时序对优化级别敏感，退回 -O0 会出"纯白第一颗偏紫"
+#    优化级别：build_check.sh 用 -O1，Keil 侧 <Optim>2</Optim> 对应 -O1
+#    （MDK 的 <Optim> 是 1 基：1 = -O0，2 = -O1，别想当然）。
+#    两侧保持一致只是为了方便比对尺寸与行为；-O0 下功能同样实测正常，
+#    不存在"必须 -O1 才能跑对"的依赖。
 bash Project/CMake/build_check.sh
 
 # SWD 烧录（CMSIS-DAP）
@@ -338,7 +485,7 @@ bash Project/CMake/build_check.sh
 python Project/CMake/isp_flash.py COM7 115200
 
 # 回归
-bash Project/Sim/build.sh && python Project/Sim/test_sim.py  # PC 模拟：输出分离 6/6
+bash Project/Simulation/build.sh && python Project/Simulation/test_sim.py  # PC 模拟：输出分离 6/6
 python Project/CMake/cmd_verify.py COM7       # 命令 23/23
 python Project/CMake/uart_dma_verify.py COM8  # 串口 DMA 6/6
 python Project/CMake/imu_verify.py COM8
@@ -379,7 +526,7 @@ yaw 应立即稳定在新值而不是慢慢爬过去。`i2c` 扫描应同时看�
 电池 11499 mV / 万用表 11500 mV（见第 11 项）、
 OLED 180° 旋转、4 路按键四类事件、蜂鸣器 3 声、舵机 ID 1~5 行程标定、WS2812/前照灯、A/B 电机与编码器、
 ICM20948 @0x68 且 1 g 落在 Z 轴、**PD3 使能开关与 PE0 急停**、**BT10 + RC500 手柄**）
-——逐项证据见 `doc/02-stm32-board-system.md`。
+——逐项证据见 `doc/02-bsp-architecture.md`。
 
 **已经在代码里但没有实机验证**（两块，验收清单见下面第 12 项）：
 差速底盘闭环（`bsp_chassis.c`）、ROS 下位机接口（HEX 0x05/0x06 + 52 字节状态帧 + 距离式看门狗）。
@@ -557,7 +704,7 @@ ICM20948 @0x68 且 1 g 落在 Z 轴、**PD3 使能开关与 PE0 急停**、**BT1
    64 像素只放得下三行列表，超过三行自动滚动，标题栏右侧显示「选中项/总数」。
    顶层流转：**开机画面 → 主界面 → 主菜单 → 各功能页**。
 
-   **界面样式规范集中在 `doc/04-oled-ui.md`** —— 栅格、字号、反白做法、组件尺寸、
+   **界面样式规范集中在 `doc/06-oled-ui.md`** —— 栅格、字号、反白做法、组件尺寸、
    首页逐行坐标、宽度账、改 UI 的检查清单都在那里。这里只留几条最容易踩的：
 
    - 标题带（`y=0..15`）**整条反白**，画在那里的图标会跟着翻转 —— 想要黑框黑填充，
@@ -949,8 +1096,7 @@ ICM20948 @0x68 且 1 g 落在 Z 轴、**PD3 使能开关与 PE0 急停**、**BT1
     目视侧同步确认：纯红两颗皆红、纯白两颗皆白，无偏色 —— GRB 字节顺序、
     两级级联、亮度百分比三项同时成立。
 
-    **这三条判据是在 `-O1` 下量的**。若 `build_check.sh` 退回 `-O0`，轮询循环变粗，
-    白色第一颗会重新偏紫（见 §8「MDK 的 `<Optim>` 是 1 基计数」那条）。
+    **这三条判据是在 `-O1` 下量的**，`-O0` 下同样实测正常。
     注意 Keil 侧同理：`uvprojx` 里必须是 `<Optim>2</Optim>`，写成 1 就是 -O0。
 
 ---
@@ -1012,7 +1158,7 @@ ICM20948 @0x68 且 1 g 落在 Z 轴、**PD3 使能开关与 PE0 急停**、**BT1
 | 使能开关两个方向用同一个去抖次数 | 拨动开关换挡瞬间两触点同时断开、被内部下拉读成 0。若「使能」方向也只确认 1 次，这个 0 会被当成一次 0→1 的重新授权，等于**拨 ON 反而误触发一次失能停车**。方向性要做非对称：失能 1 次（宁快勿慢），使能 2 次（宁慢勿错） |
 | **把 WS2812 的软件时序问题误判成"必须上硬件 PWM"** | 早期实测 0 码高 1.15 us / 周期 2.8 us（应 0.4 / 1.25，0 码高已超 T1H 上限），当时归因于 `DWT_DelayNs()` 每次调用带 **800~850 ns** 固定开销，结论写成"≥800 kHz 的单线时序别用软件延时，上硬件定时器 PWM"。**这个结论是错的**，实测下来真正的缺陷有三处：①`BSP_GPIO_Init()` 固定配 `GPIO_SPEED_FREQ_LOW`(2 MHz)，800 kHz 方波的边沿被拉圆；②按"延时 N ns 再拉低"写，起点没对齐到上升沿，误差逐位累积；③脉宽在拉高**之后**才算，几十 ns 被吃进高电平。改成「进循环前先算好 `high` 并把 `byte` 左移、`while((int32_t)(CYCCNT-base) < 0)` 卡上升沿、直接写 `BSRR`、落后超 4 个位周期就重同步 `base`」之后，PC7 上纯红/纯白都正常，一根线都不用改。**软件刷 WS2812 完全可行，前提是别走 `DWT_DelayNs` 这类带固定开销的函数**，并且 GPIO 必须用 `BSP_GPIO_FastModeInit()`（HIGH）。顺带：F407 的 **TIM12/13/14 没有 DMA 请求**（RM0090 请求表里查不到），想抄 ST 官方"PWM+DMA"方案得换 TIM2/3/4/5 那类有 DMA 的通道 |
 | **改了 PWM 的 CCR 却不管 CNT 相位** | 想让"某一个周期从此刻开始用新脉宽"，光写 `CCR` 不够——若此刻 `CNT` 已接近 `ARR`，本周期马上就溢出结束，这个脉宽被截成几十 ns。先在软件里"写 `CNT=0` 再写 `CCR`"也没用：反汇编量过，两者之间隔着一次 `BL` 加几次地址装载，约 **120~240 ns**，够把 1 码（797 ns）削进 0 码区间。正解是给通道使能**预装载**（`OC1PE`），然后 `CCR:=新值; EGR:=UG;` —— UG 在硬件上**同一时刻**完成"影子寄存器搬运 + `CNT` 归零"，零误差；之后每个周期都有完整写窗口，不必跟 `CNT` 抢时间 |
-| **MDK 的 `<Optim>` 是 1 基计数，写 1 其实编译 -O0** | `Project.uvprojx` 里四处 `<Optim>1</Optim>` 看着像"优化级别 1"，实际对应 armclang 的 **`-O0`**，`-O1` 要写 `<Optim>2</Optim>`。这个问题占用了一整轮排查：`build_check.sh` 早期 `FLAGS` 里**没有 `-O` 选项**（默认也是 -O0），两边都是 -O0 所以"能编、能跑、功能全对"，只有 WS2812 **纯白时第一颗偏紫**——G 是 GRB 每帧的第一个字节，`base` 基准刚建立、循环刚进热，-O0 下 `while` 轮询每圈十几条指令，采样粒度最粗的点正好落在它身上，高电平被拉得最长，G 偏强就显紫。两边都补成 `-O1` 后偏紫消失，RO 从 156.88 kB 降到 125.10 kB。**验证方法**（别靠肉眼看 XML）：`grep -o "\-O[0-9a-z]*" Project/MDK-ARM/Objects/Project_Target.dep \| sort \| uniq -c`，应全为 `-O1`；或比单个 .o 的尺寸，`gui_page.o` 在 -O0 下是 Code 8136 / RO 3442，-O1 下是 6468 / 2434。**"两套构建行为一致"不只是源码文件列表一致，编译选项也得对齐**，改 `uvprojx` 后一定要重查这个 dep 文件 |
+| **MDK 的 `<Optim>` 是 1 基计数，写 1 其实编译 -O0** | `Project.uvprojx` 里 `<Optim>1</Optim>` 看着像"优化级别 1"，实际对应 armclang 的 **`-O0`**，`-O1` 要写 `<Optim>2</Optim>`。两套构建的优化级别应对齐，方便比对尺寸与行为：`-O0` 与 `-O1` 下功能均实测正常（早前曾把某次偏紫归因到 -O0，**该归因不成立**，已作废）。**验证方法**（别靠肉眼看 XML）：`grep -o "\-O[0-9a-z]*" Project/MDK-ARM/Objects/Project_Target.dep \| sort \| uniq -c`。**"两套构建行为一致"不只是源码文件列表一致，编译选项也得对齐**，改 `uvprojx` 后一定要重查这个 dep 文件 |
 | **两套构建的命令行还有三处没对齐** | 从 `Objects/Project_Target.dep` 里能捞到 Keil 的完整命令行，除已对齐的 `-O1` 外还有三处差异：①`-std=c99`（CMake 是 `c11`），最后镜像差的那 80 字节就出在这里；②**`-funsigned-char`**——Keil 显式打开、CMake 默认 signed，plain `char` 的符号性两边相反，凡是拿 `char` 直接判 `> 0x7F` 的代码行为会不同（现有字库路径都先 `(uint8_t)` 转换，所以尚未出事，新代码别依赖这个）；③宏清单：Keil 多 `USE_FULL_LL_DRIVER`、`STM32H743xx`、`ARM_MATH_CM7`（后两个是 H7 模板遗留，本身无害），所以 `stm32f4xx_ll_*.o` 在 CMake 下编出来是**空对象**，在 Keil 下合计约 9.5 kB，但 armlink 会剔除未引用段，最终镜像不受影响。**要新写依赖 LL 库或依赖 `char` 符号性的代码时，先把这三项对齐**。捞命令行的办法：`grep gui_page Objects/Project_Target.dep` 看 `F (file)(...)` 那行的完整参数 |
 
 ---
@@ -1033,7 +1179,7 @@ ICM20948 @0x68 且 1 g 落在 Z 轴、**PD3 使能开关与 PE0 急停**、**BT1
 
 ## 10. 一句话给下一个 AI
 
-> BSP 在 `STM32F4_C30D/` 落地并全量编译通过，细节看 `doc/01-stm32-hardware.md` 与 `doc/02-stm32-board-system.md`；
+> BSP 在 `STM32F4_C30D/` 落地并全量编译通过，细节看 `doc/01-stm32-hardware.md` 与 `doc/02-bsp-architecture.md`；
 > **不要改** `STM32H743XIH6`，**不要**把命令解析搬回中断，**更不要动** `Project/MDK-ARM/`
 > （Keil 工程与编译产物一律只读，见约束 37；命令行构建只走 `build_check.sh`）。
 

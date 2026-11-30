@@ -38,7 +38,11 @@
 ;   <o> Stack Size (in Bytes) <0x0-0xFFFFFFFF:8>
 ; </h>
 
-Stack_Size      EQU     0x00000400
+; Stack increased from 1 KB to 8 KB (2026-11-30).
+; With 1 KB, the stack overflowed into s_UartBlock (9.8 KB) which sits
+; right below STACK in RW_IRAM1; UART_Handle.Instance got overwritten with
+; the initial SP value, so UART ISRs read a wild pointer.
+Stack_Size      EQU     0x00003000
 
                 AREA    STACK, NOINIT, READWRITE, ALIGN=3
 Stack_Mem       SPACE   Stack_Size

@@ -21,6 +21,7 @@
 #include "bsp_key_sm.h"   /* 按键电平/事件枚举（bsp_key.h 只有前置声明） */
 #include "gui.h"
 #include "app_pad.h"
+#include "script_bind.h"
 
 /* ---------------- 任务周期 ---------------- */
 
@@ -176,6 +177,11 @@ static TaskRet_T Cmd_Task(TaskParam_T *param)
     CMD_Task();
     Ultrasonic_Process();
     Chassis_PollReport();
+
+    /* 把硬件状态刷进脚本变量（$sensor / $chassis / $status）。
+       内部按 20 ms / 100 ms 分频，放在 10 ms 的命令任务里调用是安全的；
+       不要挪进硬实时任务，那里不能做 dict 写入。 */
+    ScriptBind_Tick(HAL_GetTick());
 
     return Task_Delay(CMD_TASK_PERIOD_MS);
 }

@@ -2206,6 +2206,69 @@ static uint16_t CMD_StrCalibrate(uint8_t comX, CmdStringDataPacket_T *packet)
 }
 
 /**
+ * @brief 导出 OLED 显存的一段（32 字节）为十六进制文本
+ * @param comX 串口号
+ * @param packet 参数：<页> <段>，页 0~7，段 0~3
+ * @retval CMD_NO_ERROR / CMD_PARAMETER_ERROR
+ * @note  只输出显存原始字节，固件不做任何图片编码——BMP/PNG 都在 PC 端生成。
+ *        格式：一行 "OLEDS <页> <段> <64 个 hex 字符>"，后跟 "OLEDS end"。
+ *
+ *        为什么一次只给 32 字节：
+ *        - CMD_Printf 的临时行缓冲 CMD_IO_LINE_SIZE = 256 字节，
+ *          一页 128 字节转 hex 是 256 字符，加前缀必被截断；
+ *        - stdout 缓冲 CMD_IO_STDOUT_SIZE = 512 字节，满了静默丢弃；
+ *        - 实测整页(320 字节省略 flush)或半页都还会在中途截断。
+ *        32 字节 = 64 hex 字符，加前缀约 80 字节，离两个上限都很远，
+ *        是整个链路里唯一实测稳定的粒度。PC 端按页 x 段循环调用。
+ */
+static uint16_t CMD_StrOledDump(uint8_t comX, CmdStringDataPacket_T *packet)
+{
+    static const char s_Hex[] = "0123456789abcdef";
+    char    chunk[96];
+    uint8_t page;
+    uint8_t seg;
+    uint8_t idx;
+    int16_t x;
+    int16_t y;
+    int     n;
+
+    if ((packet == NULL) || (packet->varList == NULL) || (packet->count < 2U))
+    {
+        CMD_PrintErr(comX, "用法: oledb <页 0~7> <段 0~3>`r`n");
+        return CMD_ERROR_PARAMENER_COUNT;
+    }
+
+    page = (uint8_t)packet->varList[0].intNumber;
+    seg  = (uint8_t)packet->varList[1].intNumber;
+    if ((page >= (OLED_HEIGHT / 8U)) || (seg >= 4U))
+    {
+        CMD_PrintErr(comX, "范围: 页 0~7, 段 0~3`r`n");
+        return CMD_ERROR_PARAMENER_COUNT;
+    }
+
+    CMD_Printf(comX, "OLEDS %u %u ", (unsigned)page, (unsigned)seg);
+    n = 0;
+    for (idx = 0U; idx < 32U; idx++)
+    {
+        uint8_t value = 0U;
+        x = (int16_t)(seg * 32U + idx);
+        for (y = 0; y < 8; y++)
+        {
+            if (OLED_GetPoint(x, (int16_t)(page * 8U + (uint8_t)y)) != 0U)
+            {
+                value |= (uint8_t)(1U << y);
+            }
+        }
+        chunk[n++] = s_Hex[(value >> 4) & 0x0F];
+        chunk[n++] = s_Hex[value & 0x0F];
+    }
+    chunk[n] = '\0';
+    CMD_Printf(comX, "%s\r\n", chunk);
+    CMD_Printf(comX, "OLEDS end\r\n");
+    return CMD_NO_ERROR;
+}
+
+/**
  * @brief 注册字符串业务命令
  * @param 无
  * @retval 无
@@ -2254,6 +2317,7 @@ void CMD_StringProcInit(void)
                      "param [save|load|default] - 查看参数区；save 写 Flash(先停车, 约卡 1s)");
     (void)CMD_StrAdd("pad", CMD_StrPad, CMD_STR_VARIABLE_PARAMS,
                      "pad [speed <v> <w>|off] - RC500 手柄遥控：查看状态/设速度上限/退出");
+    (void)CMD_StrAdd("oledb", CMD_StrOledDump, 2U, "oledb <page 0~7> <seg 0~3> - export 32 bytes of OLED gram, PC side converts via oled_shot.py");
     (void)CMD_StrAdd("att", CMD_StrAttitude, CMD_STR_VARIABLE_PARAMS,
                      "att [6|9|reset|magcal] - IMU 姿态角：查看/切 6 或 9 轴/归零重校/磁力计标定");
 }

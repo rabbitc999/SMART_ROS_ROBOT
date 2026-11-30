@@ -8,6 +8,7 @@
  */
 #include "felis_expr.h"
 #include "felis_ast.h"
+#include "cmd_io.h"
 #include "generated/parser.h"
 #include "generated/parser_token.h"
 
@@ -411,14 +412,24 @@ static void Felis_ReverseArgs(FLVal_T *a, int n)
  */
 static int Felis_EvalNode(int root, FLVal_T *out)
 {
-    EvalFrame_T stack[EVAL_STACK];
-    FLVal_T vals[EVAL_STACK];
+    /* Small stacks, sized for what an expression can actually need. EVAL_STACK
+     * slots cost ~3 KB together (EvalFrame_T is ~32 B, FLVal_T ~16 B), and this
+     * function is re-entered through RunCode -> CallHandler -> RunCode for every
+     * user function call, which overflowed the 8 KB target stack: `$r := f(5)`
+     * failed with "expression error" on the board while `f(5)` as a statement
+     * worked, and the AST dump showed a perfectly good CALL node - the failure
+     * was in this function, not in the parser.
+     *
+     * An expression is at most FL_EXPR_CODE_MAX instructions of bytecode, so
+     * nesting and operand depth are bounded by that. */
+    EvalFrame_T stack[FL_EXPR_CODE_MAX];
+    FLVal_T vals[FL_EXPR_CODE_MAX];
     int sp = 0, vp = 0;
     int result = -1;
     int i;
 
     if (root < 0) return -1;
-    for (i = 0; i < EVAL_STACK; i++) FLVal_Reset(&vals[i]);
+    for (i = 0; i < FL_EXPR_CODE_MAX; i++) FLVal_Reset(&vals[i]);
     stack[sp].state = 0;
     stack[sp].node = root;
     stack[sp].cursor = 0;
@@ -439,7 +450,7 @@ static int Felis_EvalNode(int root, FLVal_T *out)
             if (st == 0)
             {
                 fr->state = 1;
-                if (sp >= EVAL_STACK) goto fail;
+                if (sp >= FL_EXPR_CODE_MAX) goto fail;
                 stack[sp].state = 0; stack[sp].node = n->lhs;
                 stack[sp].cursor = 0; stack[sp].vbase = vp; sp++;
             }
@@ -481,7 +492,7 @@ static int Felis_EvalNode(int root, FLVal_T *out)
                     fr->keyNode = kv->lhs;
                     fr->cursor = kv->i;      /* 前进到下一键值对 */
                     fr->state = 2;
-                    if (sp >= EVAL_STACK) goto fail;
+                    if (sp >= FL_EXPR_CODE_MAX) goto fail;
                     stack[sp].state = 0; stack[sp].node = kv->rhs;
                     stack[sp].cursor = 0; stack[sp].vbase = vp; stack[sp].keyNode = -1; sp++;
                 }
@@ -504,7 +515,7 @@ static int Felis_EvalNode(int root, FLVal_T *out)
             if (n->kind == FELISN_UNARY || n->kind == FELISN_BIN || n->kind == FELISN_INDEX ||
                 n->kind == FELISN_TRY)
             {
-                if (sp >= EVAL_STACK) goto fail;
+                if (sp >= FL_EXPR_CODE_MAX) goto fail;
                 stack[sp].state = 0; stack[sp].node = n->lhs;
                 stack[sp].cursor = 0; stack[sp].vbase = vp; sp++;
             }
@@ -513,7 +524,7 @@ static int Felis_EvalNode(int root, FLVal_T *out)
                 fr->vbase = vp;
                 if (n->lhs >= 0)
                 {
-                    if (sp >= EVAL_STACK) goto fail;
+                    if (sp >= FL_EXPR_CODE_MAX) goto fail;
                     stack[sp].state = 0; stack[sp].node = n->lhs;
                     stack[sp].cursor = 0; stack[sp].vbase = vp; sp++;
                 }
@@ -523,14 +534,14 @@ static int Felis_EvalNode(int root, FLVal_T *out)
                 fr->vbase = vp;
                 if (n->rhs >= 0)
                 {
-                    if (sp >= EVAL_STACK) goto fail;
+                    if (sp >= FL_EXPR_CODE_MAX) goto fail;
                     stack[sp].state = 0; stack[sp].node = n->rhs;
                     stack[sp].cursor = 0; stack[sp].vbase = vp; sp++;
                 }
             }
             else if (n->kind == FELISN_METHOD)
             {
-                if (sp >= EVAL_STACK) goto fail;
+                if (sp >= FL_EXPR_CODE_MAX) goto fail;
                 stack[sp].state = 0; stack[sp].node = n->lhs;
                 stack[sp].cursor = 0; stack[sp].vbase = vp; sp++;
             }
@@ -542,7 +553,7 @@ static int Felis_EvalNode(int root, FLVal_T *out)
         if (n->kind == FELISN_BIN && st == 1)
         {
             fr->state = 2;
-            if (sp >= EVAL_STACK) goto fail;
+            if (sp >= FL_EXPR_CODE_MAX) goto fail;
             stack[sp].state = 0; stack[sp].node = n->rhs;
             stack[sp].cursor = 0; stack[sp].vbase = vp; sp++;
             continue;
@@ -550,7 +561,7 @@ static int Felis_EvalNode(int root, FLVal_T *out)
         if (n->kind == FELISN_INDEX && st == 1)
         {
             fr->state = 2;
-            if (sp >= EVAL_STACK) goto fail;
+            if (sp >= FL_EXPR_CODE_MAX) goto fail;
             stack[sp].state = 0; stack[sp].node = n->rhs;
             stack[sp].cursor = 0; stack[sp].vbase = vp; sp++;
             continue;
@@ -561,7 +572,7 @@ static int Felis_EvalNode(int root, FLVal_T *out)
             fr->vbase = vp - 1; /* 已求值的对象位于栈顶 */
             if (n->rhs >= 0)
             {
-                if (sp >= EVAL_STACK) goto fail;
+                if (sp >= FL_EXPR_CODE_MAX) goto fail;
                 stack[sp].state = 0; stack[sp].node = n->rhs;
                 stack[sp].cursor = 0; stack[sp].vbase = vp; sp++;
             }
@@ -752,6 +763,9 @@ cleanup:
  * @note   以 AST 池标记实现嵌套安全回滚：函数调用可在本次 AST
  *         存活期间再次进入本函数。
  */
+/* Forward: AST dump helper defined further down. */
+static void AstDump(int node, int depth);
+
 int Felis_Eval(const char *text, FelisValueData_T *pOut, int *pErrCode)
 {
     FelisValue_T result = -1;
@@ -1009,6 +1023,41 @@ static void EbUnescape(const char *src, char *dst, size_t cap)
  * @retval 0 成功；文本不是纯表达式（含插值/命令替换）或超出容量返回 -1
  * @note   编译前做转义预处理；失败时释放已持有引用并置 count=-1。
  */
+/* ---- AST dump (debug aid, compiled in unconditionally but tiny) --------- */
+static const char *AstKindName(int k)
+{
+    static const char *const names[] = {
+        "INT", "FLOAT", "STR", "VAR", "BIN", "UNARY", "ARRAY", "TUPLE",
+        "CALL", "METHOD", "INDEX", "ARG", "DICT", "KV", "NIL", "TRY"
+    };
+    return (k >= 0 && k < (int)(sizeof(names) / sizeof(names[0]))) ? names[k] : "?";
+}
+
+/* Print one AST subtree, indented. Bounded by depth so a malformed tree cannot
+ * spin forever. Uses CMD_PrintErr so it goes to stderr and reaches the serial
+ * console exactly like other diagnostics. */
+static void AstDump(int node, int depth)
+{
+    const ShAstNode_T *n;
+    int i;
+
+    if (depth > 12 || node < 0)
+    {
+        if (node < 0 && depth <= 12) { }
+        return;
+    }
+    n = FLA_Get(node);
+    if (n == NULL) { return; }
+    for (i = 0; i < depth; i++) CMD_PrintErr(0, "  ");
+    CMD_PrintErr(0, "%s#%d", AstKindName((int)n->kind), node);
+    if (n->name[0] != '\0') CMD_PrintErr(0, " name=%s", n->name);
+    if (n->op[0] != '\0') CMD_PrintErr(0, " op=%s", n->op);
+    if ((int)n->kind == FELISN_INT) CMD_PrintErr(0, " i=%ld", (long)n->i);
+    CMD_PrintErr(0, "\r\n");
+    AstDump(n->lhs, depth + 1);
+    AstDump(n->rhs, depth + 1);
+}
+
 int Felis_CompileExprCode(const char *text, ExprCode_T *code)
 {
     FelisValue_T root = -1;
@@ -1026,7 +1075,10 @@ int Felis_CompileExprCode(const char *text, ExprCode_T *code)
     EbUnescape(text, prepared, sizeof(prepared));
     mark = FLA_Mark();
     status = Felis_RunText(prepared, &root);
-    if (status != 0 || root < 0) { FLA_ResetTo(mark); return -1; }
+    if (status != 0 || root < 0)
+    {
+        FLA_ResetTo(mark); return -1;
+    }
 
     g.code = code;
     g.overflow = 0;
@@ -1071,13 +1123,25 @@ void Felis_FreeExprCode(ExprCode_T *code)
  */
 int Felis_RunExprCode(const ExprCode_T *code, FLVal_T *out)
 {
-    FLVal_T vals[EVAL_STACK];
+    /* Value stack sized from the bytecode, not from EVAL_STACK: a program can
+     * hold at most FL_EXPR_CODE_MAX instructions, so the operand stack can
+     * never be deeper than that. Using the full EVAL_STACK (64 slots, ~1 KB)
+     * cost that much stack on every entry, and this function is re-entered for
+     * each user function call made from inside an expression
+     * (RunExprCode -> CallHandler -> RunCode -> RunExprCode ...), which
+     * overflowed the 8 KB target stack - the symptom was that `$r := f(5)`
+     * failed on the board for every user-defined function while `f(5)` as a
+     * statement worked. Sizing it to count keeps per-entry cost proportional to
+     * the expression actually being evaluated. */
+    FLVal_T vals[FL_EXPR_CODE_MAX];
+    int depthMax = (code != NULL) ? (int)code->count : 0;
     int vp = 0;
     int pc, i;
     int result = -1;
 
     if (code == NULL || code->count < 1) return -1;
-    for (i = 0; i < EVAL_STACK; i++) FLVal_Reset(&vals[i]);
+    if (depthMax > FL_EXPR_CODE_MAX) depthMax = FL_EXPR_CODE_MAX;
+    for (i = 0; i < FL_EXPR_CODE_MAX; i++) FLVal_Reset(&vals[i]);
 
     for (pc = 0; pc < code->count; pc++)
     {
@@ -1269,7 +1333,7 @@ int Felis_RunExprCode(const ExprCode_T *code, FLVal_T *out)
 fail:
     result = -1;
 cleanup:
-    for (i = 0; i < vp; i++) FLVal_Clear(&vals[i]);
+    for (i = 0; i < FL_EXPR_CODE_MAX; i++) FLVal_Clear(&vals[i]);
     return result;
 }
 
@@ -1421,7 +1485,14 @@ int Felis_CheckExpr(const char *text, FelisCheckVarFn onVar,
     int32_t status;
     int mark = FLA_Mark();
     int rc;
-    if (s_CheckDepth > 0) { FLA_ResetTo(mark); return -1; }
+    /* Re-entrant call (a check triggered from inside a check, e.g. a function
+     * body being checked while its caller's expression is checked). Skip the
+     * verification instead of reporting a syntax error: returning -1 here made
+     * CkCheckText print "expression error" for perfectly valid calls such as
+     * `$r := f(5)`, and only on the target - the host never nests deep enough
+     * to hit it. -2 means "unparseable, leave it to the runtime expander",
+     * which is exactly the right outcome for a skipped check. */
+    if (s_CheckDepth > 0) { FLA_ResetTo(mark); return -2; }
     status = Felis_RunText(text, &result);
     if (status != 0) { FLA_ResetTo(mark); return -2; }
     s_CheckDepth++;

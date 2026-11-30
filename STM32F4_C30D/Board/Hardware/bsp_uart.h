@@ -9,6 +9,15 @@
 
 /* 缓存大小设置 */
 #define UART_BUFFER_SIZE        256  /* 兼容旧接口：printf 临时缓冲等 */
+/* 接收方式（参考 H743 工程 bsp_uart.c 的 UART_ReceiveToIdle）：
+ *   1 = HAL_UARTEx_ReceiveToIdle_DMA（循环 DMA + HT/TC/IDLE）
+ *   0 = HAL_UARTEx_ReceiveToIdle_IT （纯中断 + IDLE，不占任何 DMA 流）
+ * 两者都由 HAL 内部处理标志位，上层共用 RxEventCallback 与 RX FIFO。 */
+#ifndef UART_RX_USE_DMA
+#define UART_RX_USE_DMA         1
+#endif
+
+#define UART_RX_IT_SIZE         256  /* IDLE 中断模式的接收缓冲（一次性收满即回调） */
 #define UART_RX_DMA_SIZE        256  /* RX 循环 DMA 缓冲：HT=128 / TC=256 */
 #define UART_RX_FIFO_SIZE       1024 /* RX 软件 FIFO，容纳多帧数据 */
 #define UART_TX_DMA_SIZE        256  /* TX DMA 暂存缓冲 */
@@ -72,6 +81,7 @@ typedef struct __UartBlock_T
     volatile uint32_t RxFullEvents;   /* DMA 全传输(TC)事件次数 */
     volatile uint32_t RxDroppedBytes; /* RX FIFO 满导致丢弃的字节数 */
     volatile uint32_t RxDmaPosition;  /* 已发布到的循环 DMA 写位置(0..UART_RX_DMA_SIZE-1) */
+    volatile uint32_t RxItCount;       /* IDLE 中断模式：本轮已收到的字节数 */
     volatile uint8_t TxBusyFlag;
 
     UartPort_T PortNumber;
@@ -127,6 +137,7 @@ UartBlock_T *UART_FindBlockByPort(UartPort_T comX);
 
 /* 中断入口辅助函数（供 stm32f4xx_it.c 调用） */
 void UART_DMA_IRQHandler(DMA_Stream_TypeDef *stream);
+void UART_IdleProcess(UartPort_T comX);
 UART_HandleTypeDef *UART_GetHandle(UartPort_T comX);
 
 /* 回调函数 */

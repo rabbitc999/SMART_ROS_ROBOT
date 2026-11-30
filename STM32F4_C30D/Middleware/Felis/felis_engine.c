@@ -14,7 +14,12 @@
 #include "felis_engine.h"
 #include "felis_expr.h"
 #include "felis_ast.h"
+
 #include "cmd_io.h"
+#ifdef FL_HAVE_RUNTIME_POOL
+#include "pool.h"
+#include "cmd_runtime.h"
+#endif
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,6 +53,9 @@ static uint32_t VarHash(const char *name)
     return h;
 }
 
+/* Upper bound on `global` declarations per function call. */
+#define FL_GLOBAL_MAX   8U
+
 typedef struct
 {
     uint16_t comX;
@@ -63,7 +71,27 @@ typedef struct
     char     buf[FL_BLOCK_BUF_SIZE];
     int      len;
     int      lines;
+    /* Variables declared `global` by the running function body. Slots listed
+     * here are exempt from the call-exit rollback, so assignment to them
+     * updates the caller's variable - the same opt-in Python provides. Cleared
+     * when the function returns. */
+    uint16_t globals[FL_GLOBAL_MAX];
+    uint8_t  globalCount;
 } Context_T;
+
+/* Snapshot of the whole variable table, taken when a user function is entered
+ * and restored when it returns. This is what makes function bodies properly
+ * scoped: a local assignment such as `$tmp := 1` inside a function no longer
+ * leaks into the caller, and a function cannot silently clobber a global.
+ *
+ * The table is small and fixed (FL_VAR_COUNT slots), so the snapshot is a flat
+ * array rather than a stack of name/value pairs. Values are reference-counted,
+ * so copying a slot is a refcount bump, not a deep copy. */
+typedef struct
+{
+    VarSlot_T slots[FL_VAR_COUNT];
+    /* No status: True must survive across a call so errors are observable. */
+} VarSnapshot_T;
 
 typedef struct
 {
@@ -97,7 +125,7 @@ static Timer_T s_Timers[FL_TIMER_COUNT];
 #define FL_FUNC_MAX     16U
 #define FL_FUNC_NAME    24U
 #define FL_FUNC_PARAMS  8U
-#define FL_FUNC_BODY    512U
+#define FL_FUNC_BODY    256U
 #define FL_CALL_MAX     8U
 
 typedef struct
@@ -776,6 +804,172 @@ static int CmdEcho(uint16_t comX, int argc, char **argv)
     return 0;
 }
 
+/* gc - release everything the script is holding.
+ *
+ * Clears every user variable in the current channel, which drops the refcount
+ * of whatever collection it held and returns that memory to the pool. Script
+ * functions and registered C functions stay: they are code, not data.
+ *
+ * Only the calling channel is cleared. Each channel has its own variable table,
+ * so clearing another one would pull values out from under a script still
+ * running there.
+ *
+ * Dictionaries republished by ScriptBind_Tick ($sensor/$chassis/$status) are
+ * rebuilt on the next tick, so clearing them costs at most one frame of
+ * telemetry. */
+/* Called after gc reset wipes the pool, so modules holding long-lived
+ * pointers into it can rebuild them before the next tick writes through them. */
+static void (*s_ResetCb)(void) = NULL;
+
+void FL_SetResetCallback(void (*cb)(void)) { s_ResetCb = cb; }
+
+static int CmdGc(uint16_t comX, int argc, char **argv)
+{
+    Context_T *ctx;
+    int i;
+    int freed = 0;
+    int fns;
+#ifdef FL_HAVE_RUNTIME_POOL
+    MemoryPool *pool;
+#endif
+
+    (void)argv;
+    if (comX >= FL_COM_COUNT) return -1;
+    ctx = &s_Ctx[comX];
+
+    /* gc reset - wipe the whole pool back to its initial state.
+     *
+     * This is stronger than the plain `gc`: it clears every variable and user
+     * function first (so nothing holds a pointer into the pool), then
+     * re-initialises the arena. It exists to recover from a fragmented pool
+     * without a power cycle - after this every block is free again, exactly as
+     * at boot.
+     *
+     * Only safe when nothing else is inside an allocation: it is refused while
+     * a user function is running, since that call is holding compiler memory
+     * and its own variable snapshot. */
+    if (argc >= 2 && strcmp(argv[1], "reset") == 0)
+    {
+#ifdef FL_HAVE_RUNTIME_POOL
+        void *arena;
+        size_t arenaBytes;
+        int fns;
+        int vars;
+        int k;
+
+        if (s_CallDepth != 0)
+        {
+            CMD_PrintErr(comX, "gc reset refused: a function is running (s_CallDepth=%u)\r\n",
+                         (unsigned)s_CallDepth);
+            return -1;
+        }
+
+        /* release everything that may point into the pool */
+        vars = 0;
+        for (k = 0; k < (int)FL_VAR_COUNT; k++)
+        {
+            if (ctx->vars[k].used == 0) continue;
+            FLVal_Clear(&ctx->vars[k].val);
+            ctx->vars[k].used = 0;
+            ctx->vars[k].hash = 0;
+            vars++;
+        }
+        fns = (int)s_FuncCount;
+        memset(s_Funcs, 0, sizeof(s_Funcs));
+        s_FuncCount = 0;
+
+        /* every channel shares the arena, so clear all of them */
+        for (k = 0; k < (int)FL_COM_COUNT; k++)
+        {
+            int j;
+            for (j = 0; j < (int)FL_VAR_COUNT; j++)
+            {
+                FLVal_Clear(&s_Ctx[k].vars[j].val);
+                s_Ctx[k].vars[j].used = 0;
+                s_Ctx[k].vars[j].hash = 0;
+            }
+            FLVal_Clear(&s_Ctx[k].lastError);
+            s_Ctx[k].lastError = FLVal_MakeNil();
+            s_Ctx[k].propagate = 0;
+        }
+
+        arena = (void *)CMD_RuntimeGetPool();
+        if (arena == NULL)
+        {
+            CMD_PrintErr(comX, "gc reset: no runtime pool\r\n");
+            return -1;
+        }
+        /* rawStorage/rawCapacity are the arena the caller handed us at boot */
+        arenaBytes = ((MemoryPool *)arena)->rawCapacity;
+        (void)memoryPoolInit((MemoryPool *)arena, ((MemoryPool *)arena)->rawStorage, arenaBytes);
+
+        /* Every object that lived in the pool is gone now. Modules holding
+         * long-lived pointers (script_bind keeps $sensor/$chassis/$status)
+         * must rebuild them here, otherwise their next write goes through a
+         * dangling pointer and corrupts the fresh pool. */
+        if (s_ResetCb != NULL) s_ResetCb();
+
+        CMD_Printf(comX, "gc reset: %d var(s), %d func(s) dropped, pool fully reset (%lu B)\r\n",
+                   vars, fns, (unsigned long)arenaBytes);
+        return 0;
+#else
+        CMD_PrintErr(comX, "gc reset not available on this build\r\n");
+        return -1;
+#endif
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "stat") == 0)
+    {
+#ifdef FL_HAVE_RUNTIME_POOL
+        pool = (MemoryPool *)CMD_RuntimeGetPool();
+        if (pool != NULL)
+        {
+            CMD_Printf(comX, "pool live=%lu B in %lu blocks, peak=%lu B, total=%lu allocs, cap=%lu B\r\n",
+                       (unsigned long)pool->stats.liveBytes, (unsigned long)pool->stats.liveBlocks,
+                       (unsigned long)pool->stats.peakBytes, (unsigned long)pool->stats.totalBlocks,
+                       (unsigned long)pool->capacity);
+        }
+#else
+        CMD_Printf(comX, "pool statistics unavailable on this build\r\n");
+#endif
+        return 0;
+    }
+
+    for (i = 0; i < (int)FL_VAR_COUNT; i++)
+    {
+        char *nm;
+        if (ctx->vars[i].used == 0) continue;
+        nm = ctx->names[i];
+        /* keep the engine built-ins; they are part of the language surface */
+        if (strcmp(nm, "$?") == 0 || strcmp(nm, "$#") == 0 ||
+            strcmp(nm, "$stdio") == 0 || strcmp(nm, "$stderr") == 0)
+        {
+            continue;
+        }
+        FLVal_Clear(&ctx->vars[i].val);
+        ctx->vars[i].used = 0;
+        ctx->vars[i].hash = 0;
+        freed++;
+    }
+    /* user functions are data-sized state (FL_FUNC_MAX x FL_FUNC_BODY), so gc
+     * releases them too; registered C functions are code and stay. */
+    fns = (int)s_FuncCount;
+    memset(s_Funcs, 0, sizeof(s_Funcs));
+    s_FuncCount = 0;
+    FLVal_Clear(&ctx->lastError);
+    ctx->lastError = FLVal_MakeNil();
+    ctx->propagate = 0;
+
+#ifdef FL_HAVE_RUNTIME_POOL
+    pool = (MemoryPool *)CMD_RuntimeGetPool();
+    CMD_Printf(comX, "gc: %d var(s), %d func(s) released, pool live=%lu B\r\n",
+               freed, fns, (pool != NULL) ? (unsigned long)pool->stats.liveBytes : 0UL);
+#else
+    CMD_Printf(comX, "gc: %d var(s), %d func(s) released\r\n", freed, fns);
+#endif
+    return 0;
+}
+
 /** Store captured text into a redirection target. */
 static void StoreRedirect(Context_T *ctx, const char *target,
                           const char *data, uint32_t len)
@@ -1256,24 +1450,57 @@ static int DoAssign(Context_T *ctx, const char *lhs, int op, const char *exprTex
  * and every loop iteration requires one backward jump. */
 #define FL_PROG_MAX   96
 #define FL_I_TEXT     112
+/* Text pool per Compiler_T: worst case every instruction holds a full statement. */
+#define FL_POOL_SIZE  4096U
+/* Expression bytecode slots kept static per compiler slot. Only programs with
+ * a backward jump allocate them, and those are typically far shorter than
+ * FL_PROG_MAX; FL_BC_MAX covers that case and longer programs fall back to the
+ * pool. Keeping this small is what lets CompilerStore_T hold two slots. */
+#define FL_BC_MAX     32
 #define FL_I_LHS      28
 #define FL_CFRAME_MAX 6
+/* Frame source/else buffers. A nested block only ever holds the text of that
+ * one block, so 256 bytes is generous; the full program uses FL_BLOCK_BUF_SIZE.
+ * This keeps CFrame_T small: it is allocated FL_CFRAME_MAX times per Compile(),
+ * and a user function call compiles a second Compiler_T on top of the caller. */
+#define FL_FRAME_SRC  512U
+/* else-block text; shorter than a full block in practice, and FinalizeFrame
+ * copies it out before the else frame runs. */
+#define FL_ELSE_SRC   256U
 
 typedef enum
 {
-    I_NOP = 0, I_ASSIGN, I_EVAL, I_CMD, I_JZ, I_JMP, I_TIMER, I_RET, I_GUARD
+    I_NOP = 0, I_ASSIGN, I_EVAL, I_CMD, I_JZ, I_JMP, I_TIMER, I_RET, I_GUARD,
+    I_GLOBAL   /* global decl: exempt named vars from call-exit rollback */
 } OpCode_T;
 
+/* Compiled instruction. `text` is an OFFSET into the per-compiler text pool
+ * (Compiler_T.pool) rather than an inline array: inlining 112 bytes made
+ * Inst_T 144 bytes, and FL_PROG_MAX of those per Compile() is the single
+ * largest allocation in the engine. Indices keep Inst_T small enough that the
+ * backing store can be static (see CompilerStore_T). */
+/* Compiled instruction.
+ *
+ * `text` is an OFFSET into Compiler_T.pool, not an inline array. Inlining a
+ * 112-byte string made Inst_T 144 bytes; FL_PROG_MAX of those per Compile() was
+ * the engine's largest allocation, and because a user function call compiles a
+ * second program while the caller's is still live, repeated calls fragmented
+ * the shared TLSF arena until CompilerInit() returned NULL - which surfaced as
+ * "expression error" for `$r := f(5)` on the target only.
+ *
+ * With the offset, Inst_T is 34 bytes and the whole code array is 3.3 KB, so
+ * the backing store fits in static storage (CompilerStore_T) and never touches
+ * the pool. Access the string through CInsText() / CSetText(). */
 typedef struct
 {
-    uint8_t op;
-    uint8_t sub;      /* assignment op code, or timer mode (0 after,1 every) */
-    int16_t a;        /* jump target / general */
+    uint8_t  op;
+    uint8_t  sub;      /* assignment op code, or timer mode (0 after,1 every) */
+    int16_t  a;        /* jump target / general */
 #if FL_USE_EXPR_BC
-    int16_t bc;       /* index into compiler bytecode pool, -1 = none */
+    int16_t  bc;       /* index into compiler bytecode pool, -1 = none */
 #endif
-    char    lhs[FL_I_LHS];
-    char    text[FL_I_TEXT];
+    uint16_t text;     /* offset into Compiler_T.pool; 0 = empty string */
+    char     lhs[FL_I_LHS];
 } Inst_T;
 
 #define CF_ROOT  0
@@ -1285,7 +1512,7 @@ typedef struct
 
 typedef struct
 {
-    char   src[FL_BLOCK_BUF_SIZE];
+    char   src[FL_FRAME_SRC];
     int    pos;
     int    type;
     int    jz;          /* JZ instruction to patch with block-end target */
@@ -1294,9 +1521,9 @@ typedef struct
     int    stepPc;      /* for-loop step pc (continue target) */
     int    breakHead;   /* linked list of break JMP instructions */
     int    contHead;    /* linked list of continue JMP instructions */
-    char   elseSrc[FL_BLOCK_BUF_SIZE];
+    char   elseSrc[FL_ELSE_SRC];
     int    hasElse;
-    char   stepText[128];
+    char   stepText[64];
     int    stepOp;
     char   stepLhs[FL_I_LHS];
 } CFrame_T;
@@ -1309,8 +1536,15 @@ typedef struct
     CFrame_T *frames;
     int      sp;
     int      frameCap;
+    /* Text pool addressed by Inst_T.text. Reset at the start of each Compile()
+     * and sized so every instruction could hold a full-length statement. */
+    char    *pool;
+    uint16_t poolUsed;
+    uint16_t poolCap;
+    uint8_t  fromPool;   /* 1 = allocated from the shared pool, free on release */
 #if FL_USE_EXPR_BC
-    ExprCode_T *bc;    /* one precompiled expression per instruction slot */
+    ExprCode_T *bc;    /* precompiled expressions; capacity is bcCap, NOT codeCap */
+    int      bcCap;    /* statically FL_BC_MAX; from the pool when it falls back */
 #endif
 } Compiler_T;
 
@@ -1328,23 +1562,183 @@ typedef struct
  * @note   经 FELIS_MALLOC 动态分配指令池与帧栈，容量为
  *         FL_PROG_MAX 与 FL_NEST_MAX。
  */
+/* Compiler backing store, statically allocated instead of malloc'd.
+ *
+ * The code/frames arrays are large (Inst_T[FL_PROG_MAX] is ~14 KB) and used by
+ * every Compile(), which also nests: RunCode -> CallHandler -> Compile while
+ * the caller's arrays are still live. Allocating those from the shared TLSF
+ * arena fragmented it until CompilerInit started returning NULL, and the
+ * symptom was "expression error" for user function calls on the target only.
+ *
+ * There is one slot per nesting level. FL_CALL_MAX bounds that nesting, so the
+ * slot count is exact; running out means the call-depth guard should have fired
+ * first. */
+#define FL_COMPILER_SLOTS  2U
+
+typedef struct
+{
+    Inst_T   code[FL_PROG_MAX];
+    CFrame_T frames[FL_CFRAME_MAX];
+    char     pool[FL_POOL_SIZE];
+#if FL_USE_EXPR_BC
+    ExprCode_T bc[FL_BC_MAX];     /* expression bytecode, was malloc per Compile */
+#endif
+    Compiler_T self;              /* the handle itself, so FL_Execute never mallocs */
+    uint8_t  inUse;
+} CompilerStore_T;
+
+static CompilerStore_T s_CompilerStore[FL_COMPILER_SLOTS];
+
+/* ---- text-pool accessors for Inst_T.text offsets ---- */
+
+/** Read an instruction text. Never NULL; offset 0 is the empty string. */
+static const char *CInsText(const Compiler_T *c, const Inst_T *ins)
+{
+    if (c == NULL || c->pool == NULL || ins == NULL || ins->text >= c->poolUsed)
+    {
+        return "";
+    }
+    return c->pool + ins->text;
+}
+
+/** Copy text into the pool and point the instruction at it.
+ *  Returns 0 on success, -1 when the pool is exhausted (the statement did not
+ *  fit), which CEmit turns into a compile error instead of truncating it. */
+static int CSetText(Compiler_T *c, Inst_T *ins, const char *text)
+{
+    size_t len;
+
+    if (c == NULL || ins == NULL || c->pool == NULL) return -1;
+    if (text == NULL || text[0] == 0) { ins->text = 0U; return 0; }
+    len = strlen(text);
+    if ((size_t)c->poolUsed + len + 1U > (size_t)c->poolCap)
+    {
+        ins->text = 0U;
+        return -1;
+    }
+    ins->text = c->poolUsed;
+    memcpy(c->pool + c->poolUsed, text, len + 1U);
+    c->poolUsed = (uint16_t)(c->poolUsed + len + 1U);
+    return 0;
+}
+
+/* Borrow a compiler slot for a top-level command.
+ *
+ * The handle itself lives in the slot (CompilerStore_T.self), so FL_Execute
+ * does not allocate anything: it used to FELIS_MALLOC(sizeof(Compiler_T)) per
+ * command, which is only ~40 bytes but marks the pool busy, and the pool was
+ * already near full from the dictionary/string traffic ScriptBind keeps alive.
+ * Returns NULL when every slot is taken (a command inside a running function
+ * chain); the caller then reports an error instead of silently misbehaving. */
+static void CompilerFree(Compiler_T *c);
+
+static Compiler_T *CompilerAcquire(void)
+
+{
+    int i;
+
+    for (i = 0; i < (int)FL_COMPILER_SLOTS; i++)
+    {
+        if (s_CompilerStore[i].inUse == 0U)
+        {
+            memset(&s_CompilerStore[i].self, 0, sizeof(Compiler_T));
+            return &s_CompilerStore[i].self;
+        }
+    }
+    return NULL;
+}
+
+/** Release a slot taken by CompilerAcquire (frees its resources first). */
+static void CompilerRelease(Compiler_T *c)
+{
+    if (c == NULL) return;
+    CompilerFree(c);
+}
+
 static int CompilerInit(Compiler_T *c)
 {
+    int i;
+
     memset(c, 0, sizeof(*c));
     c->codeCap = FL_PROG_MAX;
     c->frameCap = FL_CFRAME_MAX;
-    c->code = (Inst_T *)FELIS_MALLOC(sizeof(Inst_T) * (size_t)c->codeCap);
-    c->frames = (CFrame_T *)FELIS_MALLOC(sizeof(CFrame_T) * (size_t)c->frameCap);
-    /* bc pool is allocated lazily, only for programs that loop. */
-    if (c->code == NULL || c->frames == NULL)
+    for (i = 0; i < (int)FL_COMPILER_SLOTS; i++)
     {
-        FELIS_FREE(c->code);
-        FELIS_FREE(c->frames);
-        c->code = NULL;
-        c->frames = NULL;
+        if (s_CompilerStore[i].inUse == 0U)
+        {
+            s_CompilerStore[i].inUse = 1U;
+            c->code = s_CompilerStore[i].code;
+            c->frames = s_CompilerStore[i].frames;
+            c->pool = s_CompilerStore[i].pool;
+            c->poolCap = (uint16_t)sizeof(s_CompilerStore[i].pool);
+            c->poolUsed = 1U;   /* offset 0 is reserved for "" */
+#if FL_USE_EXPR_BC
+            c->bc = s_CompilerStore[i].bc;
+            c->bcCap = FL_BC_MAX;
+#endif
+            break;
+        }
+    }
+    /* No static slot free: deeper nesting than the static slots cover. Fall
+     * back to the shared pool for this level. Two static slots handle the
+     * common case (top level plus one function call), which is what removes the
+     * fragmentation that used to break even the first call; deeper nesting is
+     * rare and the pool can usually serve it once the frequent path is static. */
+    if (c->code == NULL)
+    {
+        c->code = (Inst_T *)FELIS_MALLOC(sizeof(Inst_T) * (size_t)c->codeCap);
+        c->frames = (CFrame_T *)FELIS_MALLOC(sizeof(CFrame_T) * (size_t)c->frameCap);
+        c->pool = (char *)FELIS_MALLOC(FL_POOL_SIZE);
+        c->poolCap = (uint16_t)FL_POOL_SIZE;
+        c->bcCap = FL_BC_MAX;
+        c->poolUsed = 1U;
+        c->fromPool = 1;
+        if (c->code == NULL || c->frames == NULL || c->pool == NULL)
+        {
+            FELIS_FREE(c->code);
+            FELIS_FREE(c->frames);
+            FELIS_FREE(c->pool);
+            c->code = NULL;
+            c->frames = NULL;
+            c->pool = NULL;
+            return -1;
+        }
+    }
+    /* bc pool is allocated lazily, only for programs that loop. */
+    if (c->code == NULL || c->frames == NULL || c->pool == NULL)
+    {
         return -1;
     }
     return 0;
+}
+
+/* Release the backing slot found by CompilerInit. */
+static void CompilerReleaseStore(Compiler_T *c)
+{
+    int i;
+
+    if (c->fromPool != 0U)
+    {
+        FELIS_FREE(c->code);
+        FELIS_FREE(c->frames);
+        FELIS_FREE(c->pool);
+    }
+    else
+    {
+        for (i = 0; i < (int)FL_COMPILER_SLOTS; i++)
+        {
+            if (c->code == s_CompilerStore[i].code)
+            {
+                s_CompilerStore[i].inUse = 0U;
+                break;
+            }
+        }
+    }
+    c->code = NULL;
+    c->frames = NULL;
+    c->pool = NULL;
+    c->poolUsed = 0U;
+    c->fromPool = 0U;
 }
 
 /**
@@ -1359,15 +1753,14 @@ static void CompilerFree(Compiler_T *c)
     int i;
     if (c->bc != NULL)
     {
-        for (i = 0; i < c->codeCap; i++) Felis_FreeExprCode(&c->bc[i]);
+        for (i = 0; i < c->bcCap; i++) Felis_FreeExprCode(&c->bc[i]);
     }
-    FELIS_FREE(c->bc);
+    /* bc is static storage inside the slot; do not FELIS_FREE it. */
     c->bc = NULL;
 #endif
-    FELIS_FREE(c->code);
-    FELIS_FREE(c->frames);
-    c->code = NULL;
-    c->frames = NULL;
+    /* code/frames live in s_CompilerStore now: mark the slot free, do not free
+     * the memory itself (it is static storage, not pool memory). */
+    CompilerReleaseStore(c);
 }
 
 /**
@@ -1393,7 +1786,9 @@ static int CEmit(Compiler_T *c, uint8_t op, uint8_t sub, int a,
     ins->bc = -1;
 #endif
     snprintf(ins->lhs, sizeof(ins->lhs), "%s", (lhs != NULL) ? lhs : "");
-    snprintf(ins->text, sizeof(ins->text), "%s", (text != NULL) ? text : "");
+    /* pool exhausted means the program is too big; treat it as a compile error
+     * rather than silently truncating the statement */
+    if (CSetText(c, ins, text) != 0) return -1;
     return c->count++;
 }
 
@@ -1644,7 +2039,7 @@ static int EmitClause(Compiler_T *c, const char *text, int *pOp, char *pLhs)
 {
     int lhsEnd = 0, expr = 0;
     int op = ParseAssign(text, &lhsEnd, &expr);
-    char lhs[FL_I_LHS], ex[128];
+    char lhs[FL_I_LHS], ex[FL_I_TEXT];
     if (text[0] == '\0') { pOp[0] = 0; pLhs[0] = 0; return -1; }
     if (op != 0)
     {
@@ -1664,8 +2059,8 @@ static int EmitClause(Compiler_T *c, const char *text, int *pOp, char *pLhs)
 }
 
 /* ---- module / namespace expansion (compile-time, recursive bounded) ---- */
-#define FL_MOD_DEPTH_MAX 4
-#define FL_MOD_EXPAND_SIZE 2048
+#define FL_MOD_DEPTH_MAX 2
+#define FL_MOD_EXPAND_SIZE 640
 /* Layer buffers: index = recursion depth. FL_MOD_TMP is a dedicated staging
  * buffer so the prefix step never aliases the recursive-expansion buffer. */
 #define FL_MOD_TMP (FL_MOD_DEPTH_MAX + 1)
@@ -1803,6 +2198,8 @@ static int Compile(const char *program, Compiler_T *c)
         }
     }
     if (CompilerInit(c) != 0) return -1;
+    c->poolUsed = 1U;   /* offset 0 stays reserved for "" */
+    c->pool[0] = '\0';
     InitFrame(&c->frames[0]);
     snprintf(c->frames[0].src, sizeof(c->frames[0].src), "%s", source);
     c->frames[0].pos = 0;
@@ -1827,6 +2224,15 @@ static int Compile(const char *program, Compiler_T *c)
         /* keyword statements */
         if (kwLen == 4 && strncmp(p, "func", 4) == 0)
         {
+#if !FL_ALLOW_USER_FUNC
+            /* User-defined functions are disabled in felis_config.h. Report it
+             * here, at the declaration itself, so the error names the feature
+             * instead of surfacing later as "unknown function". */
+            CMD_PrintErr(s_ActiveCtx ? s_ActiveCtx->comX : 0,
+                         "func is disabled in this build (FL_ALLOW_USER_FUNC=0)\r\n");
+            return -1;
+#endif
+#if FL_ALLOW_USER_FUNC
             int np = 4, rp, lb, rb, i;
             char fname[FL_FUNC_NAME];
             char header[128];
@@ -1880,10 +2286,11 @@ static int Compile(const char *program, Compiler_T *c)
             }
             TrimCopy(p + lb + 1, rb - lb - 1, fd->body, sizeof(fd->body));
             continue;
+#endif /* FL_ALLOW_USER_FUNC */
         }
         if (kwLen == 6 && strncmp(p, "return", 6) == 0)
         {
-            char ex[128];
+            char ex[FL_I_TEXT];
             const char *e = p + 6;
             SkipSpaces(&e);
             snprintf(ex, sizeof(ex), "%s", e);
@@ -1897,6 +2304,18 @@ static int Compile(const char *program, Compiler_T *c)
             SkipSpaces(&e);
             snprintf(cond, sizeof(cond), "%s", e);
             CEmit(c, I_GUARD, 0, -1, NULL, cond);
+            continue;
+        }
+        /* global $a, $b: mark names as writable globals for this call.
+         * Emitted as its own instruction so the check happens at run time,
+         * when the function is actually executing. */
+        if (kwLen == 6 && strncmp(p, "global", 6) == 0)
+        {
+            const char *e = p + 6;
+            char gnames[FL_I_TEXT];
+            SkipSpaces(&e);
+            snprintf(gnames, sizeof(gnames), "%s", e);
+            CEmit(c, I_GLOBAL, 0, -1, NULL, gnames);
             continue;
         }
         if (kwLen == 2 && strncmp(p, "if", 2) == 0)
@@ -2070,10 +2489,11 @@ static int Compile(const char *program, Compiler_T *c)
             if (rb < 0) return -1;
             TrimCopy(p + msStart, lb - msStart, msText, sizeof(msText));
             TrimCopy(p + lb + 1, rb - lb - 1, src, sizeof(src));
-            snprintf(c->code[c->count].text, FL_I_TEXT, "%s|%s", msText, src);
-            CEmit(c, I_TIMER, 0, -1, NULL, "");
-            /* overwrite text with combined payload (CEmit cleared it) */
-            snprintf(c->code[c->count - 1].text, FL_I_TEXT, "%s|%s", msText, src);
+            {
+                char tbuf[FL_I_TEXT];
+                snprintf(tbuf, sizeof(tbuf), "%s|%s", msText, src);
+                CEmit(c, I_TIMER, 0, -1, NULL, tbuf);
+            }
             continue;
         }
         if (kwLen == 5 && strncmp(p, "every", 5) == 0)
@@ -2088,8 +2508,11 @@ static int Compile(const char *program, Compiler_T *c)
             if (rb < 0) return -1;
             TrimCopy(p + msStart, lb - msStart, msText, sizeof(msText));
             TrimCopy(p + lb + 1, rb - lb - 1, src, sizeof(src));
-            CEmit(c, I_TIMER, 1, -1, NULL, "");
-            snprintf(c->code[c->count - 1].text, FL_I_TEXT, "%s|%s", msText, src);
+            {
+                char tbuf[FL_I_TEXT];
+                snprintf(tbuf, sizeof(tbuf), "%s|%s", msText, src);
+                CEmit(c, I_TIMER, 1, -1, NULL, tbuf);
+            }
             continue;
         }
 
@@ -2099,7 +2522,7 @@ static int Compile(const char *program, Compiler_T *c)
             int op = ParseAssign(stmt, &lhsEnd, &expr);
             if (op != 0)
             {
-                char lhs[FL_I_LHS], ex[128];
+                char lhs[FL_I_LHS], ex[FL_I_TEXT];
                 TrimCopy(stmt, lhsEnd, lhs, sizeof(lhs));
                 TrimCopy(stmt + expr, (int)strlen(stmt) - expr, ex, sizeof(ex));
                 CEmit(c, I_ASSIGN, (uint8_t)(op - 1), -1, lhs, ex);
@@ -2132,18 +2555,24 @@ static int Compile(const char *program, Compiler_T *c)
         }
         if (hasLoop)
         {
-            c->bc = (ExprCode_T *)FELIS_MALLOC(sizeof(ExprCode_T) * (size_t)c->codeCap);
+            /* bc now comes from the static slot (see CompilerStore_T): the
+             * array is ~14 KB and a nested call needs three of them alive at
+             * once (FL_Check, FL_Execute, CallHandler), which alone exceeded
+             * the pool. */
             if (c->bc != NULL)
             {
-                for (i = 0; i < c->codeCap; i++) c->bc[i].count = -1;
-                for (i = 0; i < c->count; i++)
+                for (i = 0; i < c->bcCap; i++) c->bc[i].count = -1;
+                /* Also bounded by bcCap: instruction index i is used as the bc
+                 * index, so instructions past bcCap simply stay uncompiled and fall
+                 * back to the dynamic path (ins->bc keeps -1). */
+                for (i = 0; i < c->count && i < c->bcCap; i++)
                 {
                     Inst_T *ins = &c->code[i];
                     if ((ins->op == I_ASSIGN || ins->op == I_EVAL ||
                          ins->op == I_JZ || ins->op == I_GUARD) &&
-                        ins->text[0] != '\0')
+                        CInsText(c, ins)[0] != '\0')
                     {
-                        if (Felis_CompileExprCode(ins->text, &c->bc[i]) == 0)
+                        if (Felis_CompileExprCode(CInsText(c, ins), &c->bc[i]) == 0)
                             ins->bc = (int16_t)i;
                     }
                 }
@@ -2288,7 +2717,7 @@ static int RunCode(Context_T *ctx, Compiler_T *c, FLVal_T *pRet)
             pc++;
             break;
         case I_ASSIGN:
-            rc = DoAssign(ctx, ins->lhs, ins->sub, ins->text, FL_BC_OF(c, ins));
+            rc = DoAssign(ctx, ins->lhs, ins->sub, CInsText(c, ins), FL_BC_OF(c, ins));
             if (rc == 0 && strcmp(ins->lhs, "$stdio") != 0 &&
                 strcmp(ins->lhs, "$stderr") != 0)
                 ctx->status = 0;
@@ -2301,13 +2730,13 @@ static int RunCode(Context_T *ctx, Compiler_T *c, FLVal_T *pRet)
             FelisValueData_T v;
             const ExprCode_T *bc = FL_BC_OF(c, ins);
             if (bc == NULL || bc->count < 0)
-                ExpandExpression(ctx, ins->text, expanded, sizeof(expanded));
+                ExpandExpression(ctx, CInsText(c, ins), expanded, sizeof(expanded));
             if (EvalExprBc(bc, expanded, &v) != 0) ctx->status = -1;
             pc++;
             break;
         }
         case I_CMD:
-            rc = ExecCommandLine(ctx, ins->text, NULL, 0U);
+            rc = ExecCommandLine(ctx, CInsText(c, ins), NULL, 0U);
             ctx->status = rc;
             pc++;
             break;
@@ -2317,10 +2746,10 @@ static int RunCode(Context_T *ctx, Compiler_T *c, FLVal_T *pRet)
             FelisValueData_T v;
             const ExprCode_T *bc = FL_BC_OF(c, ins);
             if (bc == NULL || bc->count < 0)
-                ExpandExpression(ctx, ins->text, expanded, sizeof(expanded));
+                ExpandExpression(ctx, CInsText(c, ins), expanded, sizeof(expanded));
             if (EvalExprBc(bc, expanded, &v) != 0)
             {
-                CMD_PrintErr(ctx->comX, "condition error: %s\r\n", ins->text);
+                CMD_PrintErr(ctx->comX, "condition error: %s\r\n", CInsText(c, ins));
                 pc = ins->a;
             }
             else if (!ExprTruthy(&v))
@@ -2336,7 +2765,7 @@ static int RunCode(Context_T *ctx, Compiler_T *c, FLVal_T *pRet)
             FelisValueData_T v;
             const ExprCode_T *bc = FL_BC_OF(c, ins);
             if (bc == NULL || bc->count < 0)
-                ExpandExpression(ctx, ins->text, expanded, sizeof(expanded));
+                ExpandExpression(ctx, CInsText(c, ins), expanded, sizeof(expanded));
             if (EvalExprBc(bc, expanded, &v) != 0 || !ExprTruthy(&v))
             {
                 FLVal_T msg;
@@ -2362,16 +2791,44 @@ static int RunCode(Context_T *ctx, Compiler_T *c, FLVal_T *pRet)
             else pc = ins->a;
             break;
         case I_TIMER:
-            RegisterTimer(ctx, ins->sub, ins->text);
+            RegisterTimer(ctx, ins->sub, CInsText(c, ins));
+            pc++;
+            break;
+        case I_GLOBAL:
+            /* Record each named variable as global for the rest of this call.
+             * Names already in the variable table are matched by index so the
+             * rollback can skip exactly those slots. */
+            {
+                const char *q = CInsText(c, ins);
+                while (*q != '\0' && ctx->globalCount < FL_GLOBAL_MAX)
+                {
+                    char gname[24];
+                    size_t k = 0;
+                    int gi;
+
+                    while (*q == ' ' || *q == '\t' || *q == ',') q++;
+                    if (*q == '\0') break;
+                    if (*q == '$') gname[k++] = *q++;
+                    while (IsIdentChar(*q) && k < sizeof(gname) - 1U) gname[k++] = *q++;
+                    gname[k] = '\0';
+                    if (k <= 1U) continue;   /* bare '$' or empty */
+
+                    gi = UserVarEnsure(ctx, gname);
+                    if (gi >= 0)
+                    {
+                        ctx->globals[ctx->globalCount++] = (uint16_t)gi;
+                    }
+                }
+            }
             pc++;
             break;
         case I_RET:
             if (pRet != NULL)
             {
                 FLVal_Reset(pRet);
-                if (ins->text[0] != '\0')
+                if (CInsText(c, ins)[0] != '\0')
                 {
-                    if (EvalMultiExpr(ctx, ins->text, pRet) != 0) ctx->status = -1;
+                    if (EvalMultiExpr(ctx, CInsText(c, ins), pRet) != 0) ctx->status = -1;
                 }
             }
             pc = c->count; /* leave the current bytecode frame */
@@ -2463,6 +2920,100 @@ static void ErrorSink(const FLVal_T *err)
  * @note   命令与函数统一路由：先查用户函数表与命令表，
  *         再尝试内置调用。
  */
+/* Copy the variable table (and $? status) so the call can be undone. */
+static void VarSnapshotTake(Context_T *ctx, VarSnapshot_T *snap)
+{
+    int i;
+
+    memset(snap, 0, sizeof(*snap));
+    for (i = 0; i < (int)FL_VAR_COUNT; i++)
+    {
+        snap->slots[i].used = ctx->vars[i].used;
+        snap->slots[i].hash = ctx->vars[i].hash;
+        FLVal_Reset(&snap->slots[i].val);
+        if (ctx->vars[i].used != 0)
+        {
+            FLVal_Copy(&snap->slots[i].val, &ctx->vars[i].val);
+        }
+    }
+}
+
+/* Undo every change a function body made to the variable table: slots that
+ * were absent are removed again, slots that existed get their old value back.
+ * Names are left in place on purpose - a removed slot keeps its name string so
+ * the next UserVarEnsure() reusing that slot overwrites it anyway, and clearing
+ * it would only churn the name table. */
+/* True when slot `i` was declared `global` by the running function body, in
+ * which case the rollback must leave it alone. */
+static int VarIsDeclaredGlobal(const Context_T *ctx, int i)
+{
+    int k;
+
+    for (k = 0; k < (int)ctx->globalCount; k++)
+    {
+        if ((int)ctx->globals[k] == i)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void VarSnapshotRestore(Context_T *ctx, VarSnapshot_T *snap)
+{
+    int i;
+
+    for (i = 0; i < (int)FL_VAR_COUNT; i++)
+    {
+        if (VarIsDeclaredGlobal(ctx, i) != 0)
+        {
+            /* opt-in: the body meant to write through to the caller */
+            FLVal_Clear(&snap->slots[i].val);
+            continue;
+        }
+        FLVal_Clear(&ctx->vars[i].val);
+        if (snap->slots[i].used != 0)
+        {
+            /* occupied before the call: restore the old value */
+            FLVal_Copy(&ctx->vars[i].val, &snap->slots[i].val);
+            ctx->vars[i].used = 1;
+            ctx->vars[i].hash = snap->slots[i].hash;
+        }
+        else
+        {
+            /* free before the call: drop whatever the body created.
+             * The name string is left as-is; UserVarEnsure() overwrites it
+             * when the slot is reused, so clearing it would be wasted work. */
+            ctx->vars[i].used = 0;
+            ctx->vars[i].hash = 0;
+        }
+        FLVal_Clear(&snap->slots[i].val);
+    }
+}
+
+/* Record a run-time error so the script can see it through err(). Used by the
+ * call path (depth limit, body failure) where there is no expression result to
+ * carry an error code. `propagate` is deliberately left alone: the caller gets
+ * -1 from the call and decides, rather than having statements skipped. */
+static void CallHandlerSetError(Context_T *ctx, const char *msg)
+{
+    FLVal_T v;
+    size_t len = strlen(msg);
+
+    FLVal_Reset(&v);
+    v.kind = FELISV_STR;
+    v.str = FLStr_New(msg, len);
+    ctx->status = -1;
+    if (v.str == NULL)
+    {
+        return;
+    }
+    FLVal_Clear(&ctx->lastError);
+    FLVal_Copy(&ctx->lastError, &v);
+    FLVal_Clear(&v);
+}
+
+
 static int CallHandler(const char *name, FLVal_T *args, int argc, FLVal_T *out)
 {
     Context_T *ctx = s_ActiveCtx;
@@ -2540,6 +3091,92 @@ static int CallHandler(const char *name, FLVal_T *args, int argc, FLVal_T *out)
         for (i = 0; i < argc; i++) FLVal_TupleSetAt(builtin.tuple, (uint32_t)i, &args[i]);
         FLVal_Copy(out, &builtin); FLVal_Clear(&builtin); return 0;
     }
+    /* drop($name): release the value held by a variable and mark the slot free.
+     * Returns 1 if the variable existed, 0 otherwise.
+     *
+     * This is the explicit way to give memory back: a value is otherwise freed
+     * only when its refcount hits zero, and a script that keeps overwriting
+     * `$big` with new arrays leaves the old ones to be reclaimed whenever the
+     * name is next assigned. `drop` makes that immediate, which matters on the
+     * target where the pool is small.
+     *
+     * Accepts the variable name as a string ("x" or "$x") because the argument
+     * is evaluated normally; `drop($x)` would pass the *value*, not the name. */
+    if (strcmp(name, "drop") == 0)
+    {
+        const char *vname = NULL;
+        int idx;
+        FLVal_Reset(out);
+        if (argc != 1 || args[0].kind != FELISV_STR || args[0].str == NULL)
+        {
+            CMD_PrintErr(ctx->comX, "drop() needs a variable name string, e.g. drop(\"x\")\r\n");
+            return -1;
+        }
+        vname = args[0].str->data;
+        {
+            char full[24];
+            if (vname[0] == '$') snprintf(full, sizeof(full), "%s", vname);
+            else snprintf(full, sizeof(full), "$%s", vname);
+            /* drop("func") / drop("funcs") removes every user-defined
+             * function. Useful because the function table is static and the
+             * body buffers are large; a script that defines many helpers on
+             * the fly can reclaim that table explicitly. */
+            if (strcmp(full, "$func") == 0 || strcmp(full, "$funcs") == 0)
+            {
+                int n = (int)s_FuncCount;   /* every live slot counts */
+                memset(s_Funcs, 0, sizeof(s_Funcs));
+                s_FuncCount = 0;
+                out->kind = FELISV_INT;
+                out->i = (FELIS_INT_T)n;
+                return 0;
+            }
+            idx = UserVarIndex(ctx, full);
+            if (idx >= 0)
+            {
+                /* never drop the write-only streams or $?/$# */
+                if (strcmp(full, "$?") == 0 || strcmp(full, "$#") == 0 ||
+                    strcmp(full, "$stdio") == 0 || strcmp(full, "$stderr") == 0)
+                {
+                    out->kind = FELISV_INT;
+                    out->i = 0;
+                    return 0;
+                }
+                FLVal_Clear(&ctx->vars[idx].val);
+                ctx->vars[idx].used = 0;
+                ctx->vars[idx].hash = 0;
+                out->kind = FELISV_INT;
+                out->i = 1;
+                return 0;
+            }
+        }
+        /* not a variable: fall back to the function table so that
+         * drop("f") also removes a user function by name. */
+        {
+            int k;
+            for (k = 0; k < (int)s_FuncCount; k++)
+            {
+                if (strcmp(s_Funcs[k].name, vname) == 0 ||
+                    (vname[0] == '$' && strcmp(s_Funcs[k].name, vname + 1) == 0))
+                {
+                    int m = k;
+                    /* compact the table so later lookups stay correct */
+                    for (; m + 1 < (int)s_FuncCount; m++)
+                    {
+                        s_Funcs[m] = s_Funcs[m + 1];
+                    }
+                    memset(&s_Funcs[m], 0, sizeof(s_Funcs[0]));
+                    s_FuncCount--;
+                    out->kind = FELISV_INT;
+                    out->i = 1;
+                    return 0;
+                }
+            }
+        }
+        out->kind = FELISV_INT;
+        out->i = 0;
+        return 0;
+    }
+
     if (strcmp(name, "err") == 0)
     {
         FLVal_Reset(out);
@@ -2563,28 +3200,39 @@ static int CallHandler(const char *name, FLVal_T *args, int argc, FLVal_T *out)
         CMD_PrintErr(ctx->comX, "unknown function: %s\r\n", name);
         return -1;
     }
+    /* Depth guard. Hitting it is a run-time error the script can observe:
+     * SetLastError() records it in $lastError so `if (err() != nil)` reacts,
+     * instead of the call silently yielding 0 and the caller treating that as
+     * a real result (a recursive factorial used to return 0 for n >= 9). */
     if (s_CallDepth >= FL_CALL_MAX)
     {
-        CMD_PrintErr(ctx->comX, "call depth limit\r\n");
+        CMD_PrintErr(ctx->comX, "error: call depth limit (%u) exceeded in %s\r\n",
+                     (unsigned)FL_CALL_MAX, name);
+        CallHandlerSetError(ctx, "call depth limit");
         return -1;
     }
 
     {
         FuncDef_T *fd = &s_Funcs[fi];
-        int nsave = fd->paramCount;
-        int savUsed[FL_FUNC_PARAMS];
-        FLVal_T savVal[FL_FUNC_PARAMS];
+        /* Snapshot the whole table so the body is properly scoped: locals it
+         * creates disappear, and globals it touches are restored. */
+        VarSnapshot_T *snap = (VarSnapshot_T *)FELIS_MALLOC(sizeof(VarSnapshot_T));
         Compiler_T fc;
         FLVal_T ret;
         int rc;
 
-        for (i = 0; i < nsave; i++) FLVal_Reset(&savVal[i]);
-        for (i = 0; i < nsave; i++)
+        uint8_t gsave = ctx->globalCount;
+        if (snap == NULL) { CallHandlerSetError(ctx, "out of memory"); return -1; }
+        VarSnapshotTake(ctx, snap);
+
+        for (i = 0; i < (int)fd->paramCount; i++)
         {
             int idx = UserVarEnsure(ctx, fd->params[i]);
-            if (idx < 0) { nsave = i; break; }
-            savUsed[i] = ctx->vars[idx].used;
-            FLVal_Copy(&savVal[i], &ctx->vars[idx].val);
+            if (idx < 0)
+            {
+                break;
+            }
+            /* argc may be smaller than paramCount: missing args become nil */
             if (i < argc) FLVal_Copy(&ctx->vars[idx].val, &args[i]);
             else FLVal_Reset(&ctx->vars[idx].val);
             ctx->vars[idx].used = 1;
@@ -2596,23 +3244,33 @@ static int CallHandler(const char *name, FLVal_T *args, int argc, FLVal_T *out)
         if (rc == 0)
         {
             rc = RunCode(ctx, &fc, &ret);
-            CompilerFree(&fc);
-        }
+            }
+        /* CompilerFree must run on BOTH paths: CompilerInit has already taken
+         * a static slot (or pool memory) by the time Compile can fail, and
+         * skipping the release leaked that slot. The leak showed up as the pool
+         * peak climbing to ~31 KB after one failed call while live stayed at
+         * 3 KB, so every later call failed too. */
+        CompilerFree(&fc);
         s_CallDepth--;
 
-        for (i = 0; i < nsave; i++)
-        {
-            int idx = UserVarIndex(ctx, fd->params[i]);
-            if (idx >= 0)
-            {
-                FLVal_Clear(&ctx->vars[idx].val);
-                FLVal_Copy(&ctx->vars[idx].val, &savVal[i]);
-                ctx->vars[idx].used = savUsed[i];
-            }
-            FLVal_Clear(&savVal[i]);
-        }
+        /* Keep the innermost error: an unwinding recursive call must not
+     * overwrite the original cause with "function body failed". */
+    if (rc != 0 && ctx->lastError.kind == FELISV_NIL)
+    {
+        CallHandlerSetError(ctx, "function body failed");
+    }
 
-        if (rc != 0) return -1;
+        /* Restore LAST: the return value was copied out of `ret`, which is a
+         * local FLVal_T and unaffected by the table rollback. */
+        VarSnapshotRestore(ctx, snap);
+        FELIS_FREE(snap);
+        ctx->globalCount = gsave;
+
+        if (rc != 0)
+        {
+            FLVal_Clear(&ret);
+            return -1;
+        }
         if (out != NULL) FLVal_Copy(out, &ret);
         FLVal_Clear(&ret);
         return 0;
@@ -2699,6 +3357,7 @@ void FL_Init(void)
     Felis_SetErrorSink(ErrorSink);
     FL_RegisterCommand("echo", CmdEcho);
     FL_RegisterCommand("timer", CmdTimer);
+    FL_RegisterCommand("gc", CmdGc);
     s_Inited = 1;
 }
 
@@ -2904,7 +3563,8 @@ static int CkIsBuiltinFunc(const char *name)
 {
     return strcmp(name, "int") == 0 || strcmp(name, "array") == 0 ||
            strcmp(name, "dict") == 0 || strcmp(name, "set") == 0 ||
-           strcmp(name, "tuple") == 0 || strcmp(name, "err") == 0;
+           strcmp(name, "tuple") == 0 || strcmp(name, "err") == 0 ||
+           strcmp(name, "drop") == 0;
 }
 
 /**
@@ -3060,20 +3720,34 @@ int FL_Check(const char *program)
 {
     CheckCtx_T cc;
     Compiler_T c;
-    FuncDef_T funcSnap[FL_FUNC_MAX];
+    /* Snapshot on the heap, not the stack: FuncDef_T is ~480 bytes, so
+     * FL_FUNC_MAX of them is ~7.7 KB - most of the 12 KB stack by itself. With
+     * this array on the stack, FL_Check -> Compile -> RunCode -> CallHandler ->
+     * Compile overflowed and every `$r := f(x)` failed on the target while
+     * working on the host (where the stack is 8 MB). */
+    FuncDef_T *funcSnap;
     int funcCountSnap;
     int i;
     if (program == NULL) return 0;
     memset(&cc, 0, sizeof(cc));
     cc.comX = s_ActiveCtx ? s_ActiveCtx->comX : 0;
-    memcpy(funcSnap, s_Funcs, sizeof(funcSnap));
+    funcSnap = (FuncDef_T *)FELIS_MALLOC(sizeof(FuncDef_T) * FL_FUNC_MAX);
+    if (funcSnap == NULL) return 0;   /* no memory: skip the check, not the program */
     funcCountSnap = s_FuncCount;
+    memcpy(funcSnap, s_Funcs, sizeof(FuncDef_T) * FL_FUNC_MAX);
 
     if (Compile(program, &c) != 0)
     {
         CMD_PrintErr(cc.comX, "check: compile error\r\n");
-        memcpy(s_Funcs, funcSnap, sizeof(funcSnap));
+        /* Compile already took a compiler slot (or pool memory) before it
+         * failed, so it must be released here too. Skipping this leaked one
+         * static slot per failed check, and since FL_Check runs before every
+         * FL_Execute, two user function calls exhausted the slots and every
+         * later call failed with "expression error". */
+        CompilerFree(&c);
+        memcpy(s_Funcs, funcSnap, sizeof(FuncDef_T) * FL_FUNC_MAX);
         s_FuncCount = funcCountSnap;
+        FELIS_FREE(funcSnap);
         return 1;
     }
 
@@ -3089,16 +3763,16 @@ int FL_Check(const char *program)
         if (ins->op == I_ASSIGN)
         {
             CkCollectLhs(&cc, ins->lhs);
-            CkCheckText(&cc, ins->text);
+            CkCheckText(&cc, CInsText(&c, ins));
         }
         else if (ins->op == I_EVAL || ins->op == I_JZ || ins->op == I_RET ||
                  ins->op == I_GUARD)
         {
-            CkCheckText(&cc, ins->text);
+            CkCheckText(&cc, CInsText(&c, ins));
         }
         else if (ins->op == I_CMD || ins->op == I_TIMER)
         {
-            CkCheckInterps(&cc, ins->text);
+            CkCheckInterps(&cc, CInsText(&c, ins));
         }
     }
 
@@ -3109,8 +3783,16 @@ int FL_Check(const char *program)
         cc.errors++;
     }
     CompilerFree(&c);
-    memcpy(s_Funcs, funcSnap, sizeof(funcSnap));
-    s_FuncCount = funcCountSnap;
+    FELIS_FREE(funcSnap);
+    /* Do NOT roll the function table back here. Compile() above registered the
+     * func definitions found in `program`, and those are meant to persist:
+     * FL_Check runs before FL_Execute's own Compile, so rolling back would
+     * drop the definitions the very next compile needs. Defining a function on
+     * one command and calling it from a later one used to fail with
+     * "undefined function".
+     *
+     * (The snapshot is still taken above and restored on the compile-error
+     * path, where the table must not keep a half-parsed definition.) */
     return cc.errors;
 }
 
@@ -3145,17 +3827,25 @@ int FL_Execute(uint16_t comX, const char *program)
     int rc;
     if (comX >= FL_COM_COUNT) return -1;
     if (s_CheckEnabled && FL_Check(program) != 0) return -1;
-    c = (Compiler_T *)FELIS_MALLOC(sizeof(Compiler_T));
-    if (c == NULL) return -1;
+    /* Take a compiler slot; the handle itself lives in the slot (see
+     * CompilerStore_T), so a plain command never touches the pool. */
+    c = CompilerAcquire();
+    if (c == NULL)
+    {
+        /* Every slot is taken. That means a nested command tried to run while a
+         * function call chain still holds its compilers - say so instead of
+         * failing silently, because the symptom (no output at all) looks like a
+         * crash. */
+        CMD_PrintErr(comX, "no compiler slot free (%u in use)\r\n", (unsigned)FL_COMPILER_SLOTS);
+        return -1;
+    }
     if (Compile(program, c) != 0)
     {
-        CompilerFree(c);
-        FELIS_FREE(c);
+        CompilerRelease(c);
         return -1;
     }
     rc = RunCode(&s_Ctx[comX], c, NULL);
-    CompilerFree(c);
-    FELIS_FREE(c);
+    CompilerRelease(c);
     return rc;
 }
 

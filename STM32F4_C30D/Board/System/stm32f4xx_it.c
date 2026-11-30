@@ -14,6 +14,7 @@ void SysTick_Handler(void)
   */
 void USART1_IRQHandler(void)
 {
+    UART_IdleProcess(COM1);
     HAL_UART_IRQHandler(UART_GetHandle(COM1));
 }
 
@@ -22,6 +23,7 @@ void USART1_IRQHandler(void)
   */
 void USART2_IRQHandler(void)
 {
+    UART_IdleProcess(COM2);
     HAL_UART_IRQHandler(UART_GetHandle(COM2));
 }
 
@@ -30,6 +32,7 @@ void USART2_IRQHandler(void)
   */
 void USART3_IRQHandler(void)
 {
+    UART_IdleProcess(COM4);
     HAL_UART_IRQHandler(UART_GetHandle(COM4));
 }
 
@@ -38,6 +41,7 @@ void USART3_IRQHandler(void)
   */
 void UART5_IRQHandler(void)
 {
+    UART_IdleProcess(COM3);
     HAL_UART_IRQHandler(UART_GetHandle(COM3));
 }
 

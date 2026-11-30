@@ -433,6 +433,7 @@ void CMD_StrProcess(uint8_t comX, char *str, uint16_t len)
     if (len == 0U || str[0] == '\0')
         return;
 
+
     CMD_IO_Begin(comX);
     FL_Input(comX, str);
     CMD_IO_Flush(comX);

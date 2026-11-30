@@ -139,9 +139,22 @@
 
 /**
  * @brief 判断函数指针是否合法
+ * @note  不能只判 NULL。2026-11-30 实测到任务回调指针被队列竞态踩成 RAM 地址
+ *        (0x200177C8) 后照样通过 ((x) != NULL)，BLX 跳进 RAM 执行数据触发
+ *        UNDEFINSTR -> HardFault。这里加上范围检查：本工程所有任务回调都在
+ *        Flash 代码区内（链接脚本把代码区限制在 0x08000000~0x08060000），
+ *        落在 RAM 或非法区的指针一律视为无效，调用方会跳过该任务而不是死机。
  */
 #ifndef IS_VALID_FUNCTION_POINTER
-#define IS_VALID_FUNCTION_POINTER(x)  ((x) != NULL)
+#ifndef TASK_CODE_REGION_START
+#define TASK_CODE_REGION_START  0x08000000U
+#endif
+#ifndef TASK_CODE_REGION_END
+#define TASK_CODE_REGION_END    0x08060000U /* 与 stm32f407vet6.sct 的代码区上限一致 */
+#endif
+#define IS_VALID_FUNCTION_POINTER(x)                                        \
+    ((((uint32_t)(x)) >= TASK_CODE_REGION_START) &&                         \
+     (((uint32_t)(x)) <  TASK_CODE_REGION_END))
 #endif
 
 #ifndef __STATIC_INLINE

@@ -1,5 +1,6 @@
 #include "bsp_system.h"
-#include "cmd.h"
+#include "cmd.h"
+#include "script_bind.h"
 
 /**
   * @brief  系统时钟配置函数（优先 HSE 8MHz -> PLL 168MHz，失败时回退 HSI 16MHz）
@@ -114,6 +115,7 @@ void Board_Init(void)
     /* 命令中间件：必须在 UART_Init() 之后。先初始化运行时（决定哪些串口开启命令接收），
        再按 receiveMode 注册串口接收回调，最后在主循环里周期调用 CMD_Task()。 */
     CMD_Init();       /* 初始化命令运行时（64 KiB 静态池）与业务命令表 */
+    ScriptBind_Init(); /* 把硬件 C 函数注册给 Felis 脚本（须在 CMD_Init 之后，FL_Init 已在其中完成） */
     CMD_PortInit();   /* 为开启命令接收的串口注册接收回调 */
 
     /* 手柄接收：必须放在 CMD_PortInit() 之后。COM2 未开启命令解析，

@@ -86,6 +86,20 @@
  * at run time (pure interpretation, smaller ROM). Override via -D. */
 #ifndef FL_USE_EXPR_BC
 #define FL_USE_EXPR_BC 1
+
+/* Whether scripts may define their own functions (`func name(args) { ... }`).
+ *
+ * Set to 0 to reject every `func` declaration at compile time with a clear
+ * error. The function table (s_Funcs / FL_FUNC_MAX) and the compiler slots are
+ * still allocated - this only closes the language feature, it does not reclaim
+ * memory. Registered C functions (us(), motor(), ...) are unaffected: they are
+ * code, not user definitions, and remain callable.
+ *
+ * Turn this off when the board must run only fixed, reviewed scripts and you
+ * want `func` to fail loudly instead of silently consuming the function table. */
+#ifndef FL_ALLOW_USER_FUNC
+#define FL_ALLOW_USER_FUNC 1
+#endif
 #endif
 
 

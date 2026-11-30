@@ -23,8 +23,7 @@ INC="\
 
 # 优化级别必须与 Keil 工程对齐：Project/MDK-ARM 里 <Optim>2</Optim> 才是 -O1
 # （MDK 的 <Optim> 是 1 基计数，写 1 等于 -O0，此处曾出错一次）。
-# 原因：WS2812 的 DWT 时序靠 while 轮询 CYCCNT，-O0 下每圈十几条指令，
-# 会把 1.25us 位周期的余量吃干净，实测纯白第一颗偏紫（G 通道最先被拉长）。
+# 侧重可复现性：两侧优化级别保持一致，方便比对尺寸与行为。
 FLAGS="--target=arm-arm-none-eabi -mcpu=cortex-m4 -mfpu=fpv4-sp-d16 -mfloat-abi=hard -O1 -std=c11 -Wall -Wno-invalid-source-encoding -DUSE_HAL_DRIVER -DSTM32F407xx"
 
 # C++17：命令中间件的解析核心（无 STL/异常/RTTI），与 H743 工程配置保持一致

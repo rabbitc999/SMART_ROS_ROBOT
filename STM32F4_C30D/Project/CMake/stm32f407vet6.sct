@@ -1,10 +1,26 @@
-LR_IROM1 0x08000000 0x00060000  {    ; load region size_region (STM32F407VET6: 384KB code + 128KB param)
-  ER_IROM1 0x08000000 0x00060000  {  ; load address = execution address
+LR_IROM1 0x08000000 0x00060000  {    ; STM32F407VET6: 384KB code + 128KB param
+  ER_IROM1 0x08000000 0x00060000  {
    *.o (RESET, +First)
    *(InRoot$$Sections)
    .ANY (+RO)
   }
-  RW_IRAM1 0x20000000 0x00020000  {  ; RW data (128KB SRAM)
+
+  ; SRAM1+SRAM2 = 128 KB at 0x20000000..0x2001FFFF.
+  ; Data gets the low 120 KB (.ANY is ~115 KB; s_UartBlock alone is 4 x 9.6 KB).
+  ; The stack gets the top 8 KB and grows downward, so STACK must sit at the
+  ; highest address of its region. Three layouts were tried and failed:
+  ;   1) STACK and .ANY in one region: linker reordered by size, the 1 KB
+  ;      stack landed next to s_UartBlock and overflowed into it, corrupting
+  ;      UART_Handle.Instance (serial ISRs then read a wild pointer).
+  ;   2) STACK at 0x20000000: growth runs off the bottom (SP=0x1FFFE990).
+  ;   3) STACK in CCM at 0x10000000: F4 needs RCC_AHB1ENR.CCMDATARAMEN first,
+  ;      so using it from Reset_Handler gives a BusFault (CFSR=0x9200).
+  ; Current: data 0x20000000..0x2001E000 (120 KB), stack 0x2001E000..0x20020000.
+  RW_IRAM1 0x20000000 0x0001D000  {
+   *(HEAP)
    .ANY (+RW +ZI)
+  }
+  RW_IRAM2 0x2001D000 0x00003000  {
+   *(STACK)
   }
 }

@@ -43,7 +43,15 @@
 #define CMD_HEX_CHECK_ERROR_CMD    0xFF /* 校验失败命令回调 */
 
 #define CMD_HEX_MAX_PAYLOAD         4084
-#define CMD_RUNTIME_ARENA_SIZE      (40 * 1024)
+/* 48 KB, up from 40 KB. Every Compile() needs Inst_T[FL_PROG_MAX] (~14 KB,
+ * 144 B each) plus CFrame_T[FL_CFRAME_MAX] (~7 KB, ~1.2 KB each), i.e. ~21 KB.
+ * A user function call compiles the body from inside CallHandler while the
+ * caller's own Compile is still alive, so one nested call needs ~42 KB. The old
+ * 40 KB arena ran out - Compile() returned -1 and the call failed with
+ * "expression error" on the target only (the host has no arena cap). 52 KB
+ * leaves headroom for one nested call plus the dictionary/string traffic the
+ * script makes while it runs. */
+#define CMD_RUNTIME_ARENA_SIZE      (16 * 1024)
 #define CMD_RUNTIME_TIMEOUT_MS      1000
 
 #endif

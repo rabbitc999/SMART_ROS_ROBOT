@@ -1,0 +1,1 @@
+#define BSP_VERSION_STR "V1.0.0"

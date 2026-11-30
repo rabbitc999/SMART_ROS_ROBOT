@@ -147,7 +147,7 @@ int Felis_HasCFunc(const char *name);
 #define FL_USE_EXPR_BC 1
 #endif
 
-#define FL_EXPR_CODE_MAX   24    /* 每个表达式的最大字节码槽位 */
+#define FL_EXPR_CODE_MAX   16    /* 每个表达式的最大字节码槽位 */
 #define FL_EXPR_NAME       24
 
 /* 字节码指令类别 */

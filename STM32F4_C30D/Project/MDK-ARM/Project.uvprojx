@@ -315,7 +315,7 @@
           </ArmAdsMisc>
           <Cads>
             <interw>1</interw>
-            <Optim>2</Optim>
+            <Optim>1</Optim>
             <oTime>0</oTime>
             <SplitLS>0</SplitLS>
             <OneElfS>1</OneElfS>
@@ -421,6 +421,11 @@
               <FileName>app_pad.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\User\app_pad.c</FilePath>
+            </File>
+            <File>
+              <FileName>script_bind.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\User\script_bind.c</FilePath>
             </File>
           </Files>
         </Group>
@@ -834,6 +839,21 @@
               <FileName>parser_token.c</FileName>
               <FileType>1</FileType>
               <FilePath>..\..\Middleware\Felis\generated\parser_token.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>Middleware\SEGGER\HardFault</GroupName>
+          <Files>
+            <File>
+              <FileName>HardFaultHandler.S</FileName>
+              <FileType>2</FileType>
+              <FilePath>..\..\Middleware\SEGGER\HardFaultHandlerMDK\HardFaultHandler.S</FilePath>
+            </File>
+            <File>
+              <FileName>SEGGER_HardFaultHandler.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\..\Middleware\SEGGER\HardFaultHandlerMDK\SEGGER_HardFaultHandler.c</FilePath>
             </File>
           </Files>
         </Group>

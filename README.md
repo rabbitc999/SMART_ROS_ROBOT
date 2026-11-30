@@ -56,9 +56,18 @@
 bash STM32F4_C30D/Project/CMake/build_check.sh
 ```
 
-输出 `Project/CMake/obj/firmware.elf`，判据 `Total: 138, Failed: 0`。
-工具链为 armclang（Keil MDK 自带），路径见 `build_check.sh` 头部。
-也可以直接用 Keil 打开 `STM32F4_C30D/Project/MDK-ARM/Project.uvprojx`。
+输出 `Project/CMake/obj/firmware.elf`，判据 `Total: 140, Failed: 0`（与 Keil 工程的
+140 个编译单元一致）。工具链为 armclang（Keil MDK 自带），路径见 `build_check.sh` 头部。
+也可以直接用 Keil 打开 `STM32F4_C30D/Project/MDK-ARM/Project.uvprojx`：
+2026-11-30 实编 `Code=159828 RO=50512 RW=136 ZI=110896`，即 ROM 205.5 kB、
+RAM 108.4 kB（192 kB 的一半略多）。
+
+不需要硬件的回归：
+
+```bash
+python STM32F4_C30D/Project/Simulation/test_felis.py   # Felis 引擎 78/78
+python STM32F4_C30D/Project/Simulation/test_sim.py     # cmd_io 输出分流 6/6
+```
 
 ### 生成 bin 并烧录
 
@@ -106,14 +115,14 @@ python STM32F4_C30D/Project/CMake/cmd_verify.py COM7
 | 文档 | 内容 |
 |---|---|
 | [`doc/01-stm32-hardware.md`](doc/01-stm32-hardware.md) | STM32 侧引脚、极性、电气特性、接线核对 |
-| [`doc/02-stm32-board-system.md`](doc/02-stm32-board-system.md) | STM32 侧 BSP 分层、外设接口、命令表、调试 |
-| [`doc/03-arm-kinematics.md`](doc/03-arm-kinematics.md) | 机械臂逆解、可达性判据、工作空间（平台无关） |
-| [`doc/04-oled-ui.md`](doc/04-oled-ui.md) | OLED 界面栅格、字号、反白规则、组件尺寸、各页布局 |
-| [`doc/05-gamepad-control.md`](doc/05-gamepad-control.md) | 手柄遥控操作手册：按键总表、解锁流程、安全边界、故障排查 |
+| [`doc/02-bsp-architecture.md`](doc/02-bsp-architecture.md) | STM32 侧 BSP 分层、外设接口、命令表、调试 |
+| [`doc/05-arm-kinematics.md`](doc/05-arm-kinematics.md) | 机械臂逆解、可达性判据、工作空间（平台无关） |
+| [`doc/06-oled-ui.md`](doc/06-oled-ui.md) | OLED 界面栅格、字号、反白规则、组件尺寸、各页布局 |
+| [`doc/07-gamepad-control.md`](doc/07-gamepad-control.md) | 手柄遥控操作手册：按键总表、解锁流程、安全边界、故障排查 |
 
 文档按平台分册：文件名里带 `stm32` 的只写下位机（STM32F407）这一层，
-即 `01-stm32-hardware.md`（硬件连接）与 `02-stm32-board-system.md`（BSP 架构）。
-`03-arm-kinematics.md` 是纯运动学推导、`04-oled-ui.md` 是界面样式规范，
+即 `01-stm32-hardware.md`（硬件连接）与 `02-bsp-architecture.md`（BSP 架构）。
+`05-arm-kinematics.md` 是纯运动学推导、`06-oled-ui.md` 是界面样式规范，
 这两份与平台无关（换主控也不用重写），改 UI 前先读 `04`。
 上位机（RDK X5）的文档随该部分开发另外补，暂未编写。
 
@@ -151,10 +160,16 @@ PD3 使能开关与 PE0 急停、BT10 + RC500 手柄遥控（底盘 + 机械臂 
 
 WS2812 走 PC7 + CYCCNT 软件时序，示波器实测位周期 1.25 µs、0 码高 0.40 µs、
 1 码高 0.80 µs 三条判据全部达标；目视侧纯红/纯白两颗均正，无偏色。
-注意这三条是在 `-O1` 下量的，`build_check.sh` 的 `-O1` 别去掉。
+这三条是在 `-O1` 下量的；`-O0` 下同样实测正常，优化级别不是正确性的前置条件。
 
 还有一项因近期改动待复测：内存池已由定长块换成 TLSF
 （`Middleware/Allocator/pool.c`），换池后的 23 条回归尚未重跑。
+
+代码规模（不含 `Libraries/`）：`Board/` 66 个文件 1.7 万行、`User/` 13 个 6.1 千行、
+`Middleware/` 44 个 1.7 万行。其中 `Middleware/Felis/` 占 23 个文件、约 39 万字节，
+**已编进固件但还没接线**：`Board_Init()` 不调 `FL_Init()`，`sh_*` 兼容头也没被
+`cmd_*` 包含，`parser_table.c` 的 12.7 kB 状态表原样躺在 Flash 里。按目标文件归类，
+它加上 `cmd_user_string.o`（29 kB）就是 ROM 的两大块。
 
 ### 上位机（RDK X5）—— 尚未开始
 
@@ -168,7 +183,7 @@ WS2812 走 PC7 + CYCCNT 软件时序，示波器实测位周期 1.25 µs、0 码
 - 视觉管线（RDK X5 的 BPU 推理）
 
 目前能直接被这些节点复用的，只有下位机侧的协议约定
-（见 `doc/02-stm32-board-system.md` §8.5 的帧格式与 52 字节状态帧布局），
+（见 `doc/02-bsp-architecture.md` §8.5 的帧格式与 52 字节状态帧布局），
 以及 `0x0C` 诊断帧、`0x0E` 周期广播这类现成的接口。
 
 ## 编码约定
@@ -183,6 +198,6 @@ WS2812 走 PC7 + CYCCNT 软件时序，示波器实测位周期 1.25 µs、0 码
 
 简单说：可以自由使用、修改、商用、闭源分发，**唯一义务是保留版权声明与许可声明**。
 软件按「原样」提供、不带任何担保。让机器人动起来之前，请自行确认安全边界与硬件限位
-（尤其是机械臂和底盘的软限位常数，见 `doc/03-arm-kinematics.md` 与 `bsp_arm.h`）。
+（尤其是机械臂和底盘的软限位常数，见 `doc/05-arm-kinematics.md` 与 `bsp_arm.h`）。
 
 `Libraries/` 下的 STM32F4 HAL 与 CMSIS 是 ST 原版，遵循 ST 自己的许可，**不在本项目 MIT 范围内**。

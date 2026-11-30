@@ -67,6 +67,7 @@ static void UART_GPIO_Init(GPIO_TypeDef *port, uint16_t txPin, uint16_t rxPin, u
     HAL_GPIO_Init(port, &gpioInit);
 }
 
+#if UART_RX_USE_DMA
 /**
   * @brief  初始化单个串口的 DMA 接收通道（循环模式）
   * @param  block 串口控制块指针
@@ -98,6 +99,7 @@ static void UART_RxDMA_Init(UartBlock_T *block, DMA_TypeDef *dmaInstance, DMA_St
 
     __HAL_LINKDMA(&block->UART_Handle, hdmarx, *dmaHandle);
 }
+#endif /* UART_RX_USE_DMA */
 
 /**
   * @brief  初始化单个串口的 DMA 发送通道（单次模式）
@@ -143,12 +145,26 @@ static void UART_StartReceive(UartBlock_T *block)
         return;
     }
 
+#if UART_RX_USE_DMA
+    /* DMA 模式：循环 DMA + HT/TC/IDLE，缓冲永不重启，由实时游标发布数据 */
     block->RxDmaPosition = 0U;
     if (HAL_UARTEx_ReceiveToIdle_DMA(&block->UART_Handle, block->RxDmaBuffer,
                                      UART_RX_DMA_SIZE) != HAL_OK)
     {
         block->RxErrors++;
     }
+#else
+    /* 中断模式：参考 H743 工程的 UART_ReceiveToIdle。
+       HAL_UARTEx_ReceiveToIdle_IT 内部开 RXNE + IDLEIE，收满或 IDLE 时进
+       HAL_UARTEx_RxEventCallback。标志位由 HAL 全权处理，本工程不碰任何寄存器，
+       也不占用 DMA 流。 */
+    block->RxDmaPosition = 0U;
+    if (HAL_UARTEx_ReceiveToIdle_IT(&block->UART_Handle, block->RxDmaBuffer,
+                                    UART_RX_IT_SIZE) != HAL_OK)
+    {
+        block->RxErrors++;
+    }
+#endif
 }
 
 /**
@@ -181,6 +197,57 @@ static void UART_PublishRx(UartBlock_T *block, uint32_t offset, uint32_t length)
     }
 }
 
+/**
+  * @brief  IDLE 事件的预处理（F4 HAL 的已知限制，必须在 HAL_UART_IRQHandler 之前调用）
+  * @param  comX 串口端口
+  * @note   F4 HAL v1.8.6 的 HAL_UART_IRQHandler 在"无错误 + RXNE"分支里直接
+  *         UART_Receive_IT() 然后 return，走不到后面的 IDLE 处理；
+  *         只有在"收满 Size 字节"时才会进 RxEventCallback。这意味着 IDLE
+  *         永远不会触发回调，命令解析拿不到数据（2026-11-30 实测：
+  *         SR=0xF8 里 RXNE/IDLE 一直挂着，DR 从没被读走）。
+  *         这里在主中断入口先把 IDLE 单独摘出来处理，再交给 HAL 收 RXNE：
+  *           - 收到过数据（RxItCount > 0）→ 发布这一段并重启接收
+  *           - 没收到数据 → 只清标志，避免 IDLE 噪声反复进中断
+  */
+void UART_IdleProcess(UartPort_T comX)
+{
+    UartBlock_T *block = UART_FindBlockByPort(comX);
+
+    if ((block == NULL) || (block->InitFlag == 0U))
+    {
+        return;
+    }
+
+#if UART_RX_USE_DMA
+    /* DMA 模式下 IDLE 由 HAL 的循环游标机制处理，这里不介入 */
+#else
+    if ((block->UART_Handle.Instance->SR & USART_SR_IDLE) != 0U)
+    {
+        uint32_t received;
+
+        block->RxIdleEvents++;
+
+        /* 已收字节 = 本轮请求长度 - 剩余计数（HAL 每收一字节递减 RxXferCount） */
+        received = (uint32_t)block->UART_Handle.RxXferSize -
+                   (uint32_t)block->UART_Handle.RxXferCount;
+
+        if ((received > 0U) && (received <= UART_RX_IT_SIZE))
+        {
+            UART_PublishRx(block, 0U, received);
+        }
+
+        /* 读 SR 再读 DR 清 IDLE（F4 唯一可靠方式；DR 里可能还有最后一个字节，
+           但上面已按 RxXferCount 一并发布，不重复计算） */
+        (void)block->UART_Handle.Instance->SR;
+        (void)block->UART_Handle.Instance->DR;
+
+        /* 重新挂起一轮中断接收 */
+        block->UART_Handle.RxState = HAL_UART_STATE_READY;
+        (void)HAL_UARTEx_ReceiveToIdle_IT(&block->UART_Handle,
+                                          block->RxDmaBuffer, UART_RX_IT_SIZE);
+    }
+#endif
+}
 /**
   * @brief  初始化全部串口（DMA 循环接收 + FIFO + 双中断）
   * @note   USART1: PA9/PA10 115200（板载 CH9102F USB1）；USART2: PD5/PD6 9600（蓝牙）；
@@ -245,13 +312,17 @@ void UART_Init(void)
         if (block->UART_Handle.Instance == USART1)
         {
             UART_GPIO_Init(GPIOA, GPIO_PIN_9, GPIO_PIN_10, GPIO_AF7_USART1);
+            #if UART_RX_USE_DMA
             UART_RxDMA_Init(block, DMA2, DMA2_Stream2, DMA_CHANNEL_4);
+#endif
             UART_TxDMA_Init(block, DMA2, DMA2_Stream7, DMA_CHANNEL_4);
         }
         else if (block->UART_Handle.Instance == USART2)
         {
             UART_GPIO_Init(GPIOD, GPIO_PIN_5, GPIO_PIN_6, GPIO_AF7_USART2);
+            #if UART_RX_USE_DMA
             UART_RxDMA_Init(block, DMA1, DMA1_Stream5, DMA_CHANNEL_4);
+#endif
             UART_TxDMA_Init(block, DMA1, DMA1_Stream6, DMA_CHANNEL_4);
         }
         else if (block->UART_Handle.Instance == UART5)
@@ -267,14 +338,18 @@ void UART_Init(void)
             gpioInit.Speed = GPIO_SPEED_FREQ_HIGH;
             gpioInit.Alternate = GPIO_AF8_UART5;
             HAL_GPIO_Init(GPIOD, &gpioInit);
+            #if UART_RX_USE_DMA
             UART_RxDMA_Init(block, DMA1, DMA1_Stream0, DMA_CHANNEL_4);
+#endif
             UART_TxDMA_Init(block, DMA1, DMA1_Stream7, DMA_CHANNEL_4);
         }
         else if (block->UART_Handle.Instance == USART3)
         {
             /* USART3 TX=PD8, RX=PD9（第二颗 CH9102F） */
             UART_GPIO_Init(GPIOD, GPIO_PIN_8, GPIO_PIN_9, GPIO_AF7_USART3);
+            #if UART_RX_USE_DMA
             UART_RxDMA_Init(block, DMA1, DMA1_Stream1, DMA_CHANNEL_4);
+#endif
             UART_TxDMA_Init(block, DMA1, DMA1_Stream3, DMA_CHANNEL_4);
         }
 
@@ -291,7 +366,9 @@ void UART_Init(void)
         }
 
         BSP_NVIC_Init(block->UART_IRQn, 1, 1);
+#if UART_RX_USE_DMA
         BSP_NVIC_Init(block->RxDMA_IRQn, 2, 0);
+#endif
         BSP_NVIC_Init(block->TxDMA_IRQn, 2, 0);
 
         block->InitFlag = 1U;
@@ -918,12 +995,7 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t size)
 {
     UartBlock_T *block = UART_FindBlockByHandle(huart);
     HAL_UART_RxEventTypeTypeDef event;
-    uint32_t capacity = UART_RX_DMA_SIZE;
-    uint32_t position;
-    uint32_t previous;
     uint32_t primask;
-
-    (void)size;
 
     if (block == NULL)
     {
@@ -948,27 +1020,43 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t size)
     primask = __get_PRIMASK();
     __disable_irq();
 
-    /* 实时游标：循环 DMA 的 NDTR 是剩余计数，已写入字节数 = 容量 - 剩余 */
-    position = capacity - __HAL_DMA_GET_COUNTER(&block->RxDMAHandle);
-    if (position == capacity)
+#if UART_RX_USE_DMA
     {
-        position = 0U;
-    }
+        /* 实时游标：循环 DMA 的 NDTR 是剩余计数，已写入字节数 = 容量 - 剩余 */
+        uint32_t capacity = UART_RX_DMA_SIZE;
+        uint32_t position = capacity - __HAL_DMA_GET_COUNTER(&block->RxDMAHandle);
+        uint32_t previous = block->RxDmaPosition;
 
-    previous = block->RxDmaPosition;
-    if (position < previous)
-    {
-        /* 环绕：先发布缓冲区尾部，再从头部继续 */
-        UART_PublishRx(block, previous, capacity - previous);
-        previous = 0U;
-    }
-    if (position > previous)
-    {
-        UART_PublishRx(block, previous, position - previous);
-    }
-    block->RxDmaPosition = position;
+        if (position == capacity)
+        {
+            position = 0U;
+        }
 
+        if (position < previous)
+        {
+            /* 环绕：先发布缓冲区尾部，再从头部继续 */
+            UART_PublishRx(block, previous, capacity - previous);
+            previous = 0U;
+        }
+        if (position > previous)
+        {
+            UART_PublishRx(block, previous, position - previous);
+        }
+        block->RxDmaPosition = position;
+    }
     /* 循环 DMA 保持使能，HT/TC/IDLE 之后都无需重启接收 */
+#else
+    /* 中断模式：size 是本轮收到的字节数。发布后必须重新挂起接收，
+       否则下一次数据没人接（HAL 在 IDLE/TC 之后会把 RxState 置回 READY）。 */
+    if (size > 0U)
+    {
+        UART_PublishRx(block, 0U, size);
+    }
+    __set_PRIMASK(primask);
+    UART_StartReceive(block);
+    return;
+#endif
+
     __set_PRIMASK(primask);
 }
 
