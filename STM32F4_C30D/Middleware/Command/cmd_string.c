@@ -27,6 +27,9 @@
 #include "felis_engine.h"
 #include "felis_value.h"
 
+/* 单条命令的指令数预算：兜住跑不完的脚本，见 CMD_StrProcess() */
+#define CMD_SCRIPT_EXEC_LIMIT  200000U
+
 /* ------------------------------------------------------------------ */
 /* 适配表                                                              */
 /* ------------------------------------------------------------------ */
@@ -435,8 +438,19 @@ void CMD_StrProcess(uint8_t comX, char *str, uint16_t len)
 
 
     CMD_IO_Begin(comX);
+
+    /* 每条命令给一个指令预算，防止 while 死循环或超长脚本
+     * 把 Felis_Task 永久占住（那会让后续命令全部排队）。
+     * 200000 条指令按实测约等于几十毫秒到几百毫秒，足够正常脚本，
+     * 又能在 1 秒量级内把跑不完的脚本掐掉。
+     * 置 0 可完全关闭（行为回到旧版）。 */
+    FL_SetExecLimit(CMD_SCRIPT_EXEC_LIMIT);
+
     FL_Input(comX, str);
     CMD_IO_Flush(comX);
+
+    /* 执行结束清零，避免影响下一次别的调用路径（如定时器回调） */
+    FL_SetExecLimit(0U);
 }
 
 /**

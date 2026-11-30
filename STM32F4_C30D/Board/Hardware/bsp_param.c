@@ -216,6 +216,11 @@ uint8_t Param_Save(void)
     eraseInit.NbSectors    = 1U;
     eraseInit.VoltageRange = FLASH_VOLTAGE_RANGE_3;
 
+    /* 擦 Sector 7 期间 CPU 取指挂起约 1 秒，IDLE 钩子不会被调用，
+       看门狗 3 秒窗口会被吃掉三分之一。这里在擦除前后各喂一次，
+       把窗口重新拉满；**不要**在擦除过程中反复喂，那会把这段变成盲区。 */
+    Watchdog_Feed();
+
     if (HAL_FLASHEx_Erase(&eraseInit, &sectorError) != HAL_OK)
     {
         (void)HAL_FLASH_Lock();
@@ -232,6 +237,9 @@ uint8_t Param_Save(void)
             result = 4U;
             break;
         }
+
+    /* 擦除结束，立刻把窗口拉回满值 */
+    Watchdog_Feed();
         addr += 4U;
     }
 

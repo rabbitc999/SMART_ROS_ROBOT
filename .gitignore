@@ -1,12 +1,19 @@
 # ===== 构建产物 =====
 # build_check.sh 的输出：.o / .d / .elf / .bin 全在这里
 STM32F4_C30D/Project/CMake/obj/
-STM32F4_C30D/Project/Sim/sim.exe
-STM32F4_C30D/Project/Sim/felis_sim.exe
-STM32F4_C30D/Project/Sim/felis_sim_dt.exe
-# 改名前的历史构建产物，保留忽略以免误提交
-STM32F4_C30D/Project/Sim/sh_sim.exe
-STM32F4_C30D/Project/Sim/sh_sim_dt.exe
+
+# 宿主机模拟器（Project/Simulation/，原名 Sim）的可执行文件。
+# 用通配而不是逐个列名：改名过一次（Sim -> Simulation），逐个列名时漏掉了，
+# 结果 5 个 exe 被提交进仓库。以后新增任何 .exe 都应该被这条挡住。
+STM32F4_C30D/Project/Simulation/**/*.exe
+STM32F4_C30D/Project/Simulation/*.exe
+# 同上，改名前的路径也留着，免得旧 clone 里残留被重新提交
+STM32F4_C30D/Project/Sim/*.exe
+
+# oled_capture 的中间产物：导出目录和抓屏暂存
+STM32F4_C30D/Project/Simulation/oled_capture/out/
+STM32F4_C30D/Project/Simulation/oled_capture/out[0-9]*/
+STM32F4_C30D/Project/Simulation/oled_capture/_shot_tmp/
 
 *.o
 *.d

@@ -34,6 +34,7 @@
 #define PAD_TASK_PERIOD_MS      20U    /* 与底盘控制周期一致，手感不发飘 */
 #define ATTITUDE_TASK_PERIOD_MS 20U    /* 软件 I2C 读一次约 2ms，与底盘同频 */
 #define LIGHT_TASK_PERIOD_MS    20U    /* 尾灯闪烁半周期按 20 拍算，周期必须严格 */
+#define FELIS_TASK_IDLE_MS      20U    /* 队列空时的轮询间隔；有命令时立刻连跑 */
 
 /* 心跳：100ms 一次，累计 5 次约 500ms 翻一次 LED */
 #define HEARTBEAT_DIV           5U
@@ -53,6 +54,7 @@
 /* ---------------- 任务句柄 ---------------- */
 
 static Task_T *s_TaskCmd     = NULL;
+static Task_T *s_TaskFelis   = NULL;
 static Task_T *s_TaskKey     = NULL;
 static Task_T *s_TaskBeep    = NULL;
 static Task_T *s_TaskDisplay = NULL;
@@ -184,6 +186,39 @@ static TaskRet_T Cmd_Task(TaskParam_T *param)
     ScriptBind_Tick(HAL_GetTick());
 
     return Task_Delay(CMD_TASK_PERIOD_MS);
+}
+
+/**
+  * @brief 脚本执行任务：从命令行队列取一条，交给 Felis 执行
+  * @param param 任务参数（未使用）
+  * @retval 下次调用延迟
+  * @note  Cmd_Task 现在只负责"收包入队"，执行挪到这里，两者异步。
+  *
+  *        为什么这样分开：以前 CMD_StrProcess() 是内联在 CMD_Task 里的，
+  *        FL_Input() 不返回，Cmd_Task 就出不来，脚本里一句 while(1)
+  *        会把 UI、按键、IMU 全部一起锁死。
+  *
+  *        现在脚本跑的时候：Display_Task / Key_Task / Attitude_Task
+  *        照常被调度器轮转，只有"下一条命令"要等当前命令执行完。
+  *
+  *        注意 FL_Execute 内部还是同步的 —— 一条命令跑完才返回。
+  *        要让脚本本身也能被打断，得靠 Felis 的指令计数钩子（见 exec limit）。
+  */
+static TaskRet_T Felis_Task(TaskParam_T *param)
+{
+    static CmdLineItem_T s_Item;
+
+    (void)param;
+
+    if (CMD_LinePop(&s_Item) != 0U)
+    {
+        /* 一次只执行一条。执行完立刻返回 Task_Delay(0) 让调度器再转一圈，
+         * 这样连续多条命令之间其它任务也能插进来。 */
+        CMD_StrProcess(s_Item.port, s_Item.line, s_Item.length);
+        return Task_Delay(0);
+    }
+
+    return Task_Delay(FELIS_TASK_IDLE_MS);
 }
 
 /**
@@ -323,6 +358,7 @@ void ProgramTask_Init(void)
 
     /* 普通任务：周期由各自返回值给出，这里只需登记 */
     s_TaskCmd     = Task_Add(Cmd_Task, "Cmd");
+    s_TaskFelis   = Task_Add(Felis_Task, "Felis");  /* 脚本执行，与 Cmd 解耦 */
     s_TaskKey     = Task_Add(Key_Task, "Key");
     s_TaskBeep    = Task_Add(Beep_Task, "Beep");
     s_TaskDisplay = Task_Add(Display_Task, "Display");
@@ -351,4 +387,10 @@ void ProgramTask_Init(void)
 
     /* 建菜单：上电先停在开机画面，1.5 秒后自动进主菜单 */
     GUI_Init();
+
+    /* 看门狗：喂狗点只有这一个 —— 注册给调度器的 IDLE 钩子。
+     * 钩子在 Task_Loop() 判定"所有到期任务都跑完"时触发；
+     * 任一任务卡死出不来，钩子就不会被调用，狗自然咬。
+     * 不要在别的任务里再调 Watchdog_Feed()，那会让保护失效。 */
+    Task_SetIdleCallback(Watchdog_Feed);
 }

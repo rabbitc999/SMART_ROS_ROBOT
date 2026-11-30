@@ -2269,6 +2269,64 @@ static uint16_t CMD_StrOledDump(uint8_t comX, CmdStringDataPacket_T *packet)
 }
 
 /**
+ * @brief 软件复位（reboot）：立即重启板子
+ * @param comX 串口号
+ * @param packet 变量数据包（未使用）
+ * @retval 不返回
+ * @note  走 NVIC_SystemReset()，复位后 RCC->CSR 的 SFTRSTF 置位，
+ *        `wdt` 会显示 "本次复位: SOFT"。
+ *
+ *        以前这里叫 wdthang，靠死循环等看门狗咬。改成 reboot 的原因：
+ *        1) 死循环要等 3 秒，且期间串口完全无响应，容易误判成死机；
+ *        2) 验证看门狗"该咬会咬"已经做过了（见 AGENTS.md 约束 43），
+ *           这个命令现在的用途是"把板子重启一下"，不该再绕道看门狗。
+ *
+ *        调 Param_Save() 前后、烧录后要重新初始化时，用这条比重插拔电源快。
+ */
+static uint16_t CMD_StrReboot(uint8_t comX, CmdStringDataPacket_T *packet)
+{
+    (void)packet;
+
+    /* 必须用"立即发送"而不是 CMD_Printf + Flush：
+     *
+     *   CMD_IO_Flush() 只是把缓冲交给 UART_SendArray()，那是往 TxFIFO 排队，
+     *   由 UART_ProcessTx() 在后续主循环里推进。而我们马上就要复位，
+     *   主循环再也不转了 —— 队列里的字节一个都发不出去。
+     *   实测：CMD_Printf + Flush + DWT_DelayMs(10) 时，PC 端收不到任何提示。
+     *
+     *   UART_SendStringImm() 走 HAL_UART_Transmit()，阻塞到最后一个字节
+     *   移位完成才返回，所以它之后复位是安全的。 */
+    UART_SendStringImm((UartPort_T)comX, "正在重启...\r\n");
+
+    NVIC_SystemReset();
+
+    /* NVIC_SystemReset() 不返回，这里只是让编译器闭嘴 */
+    return CMD_NO_ERROR;
+}
+
+/**
+ * @brief 查看看门狗状态与复位原因
+ * @param comX 串口号
+ * @param packet 变量数据包（未使用）
+ * @retval CMD_NO_ERROR
+ * @note  喂狗计数持续增长 = IDLE 钩子在正常工作。
+ *        若数目长时间不变，说明主循环没进空闲态（某个任务卡住了）。
+ */
+static uint16_t CMD_StrWatchdog(uint8_t comX, CmdStringDataPacket_T *packet)
+{
+    uint32_t feeds;
+
+    (void)packet;
+
+    feeds = Watchdog_GetFeedCount();
+    CMD_Printf(comX, "看门狗: 运行中, 超时 %u ms\r\n", (unsigned)WATCHDOG_TIMEOUT_MS);
+    CMD_Printf(comX, "喂狗次数: %lu\r\n", (unsigned long)feeds);
+    CMD_Printf(comX, "本次复位: %s\r\n",
+               Watchdog_ResetCauseName(Watchdog_GetResetCause()));
+    return CMD_NO_ERROR;
+}
+
+/**
  * @brief 注册字符串业务命令
  * @param 无
  * @retval 无
@@ -2318,6 +2376,8 @@ void CMD_StringProcInit(void)
     (void)CMD_StrAdd("pad", CMD_StrPad, CMD_STR_VARIABLE_PARAMS,
                      "pad [speed <v> <w>|off] - RC500 手柄遥控：查看状态/设速度上限/退出");
     (void)CMD_StrAdd("oledb", CMD_StrOledDump, 2U, "oledb <page 0~7> <seg 0~3> - export 32 bytes of OLED gram, PC side converts via oled_shot.py");
+    (void)CMD_StrAdd("wdt", CMD_StrWatchdog, 0U, "wdt - 查看看门狗状态、喂狗次数与本次复位原因");
+    (void)CMD_StrAdd("reboot", CMD_StrReboot, 0U, "reboot - 软件复位，立即重启板子");
     (void)CMD_StrAdd("att", CMD_StrAttitude, CMD_STR_VARIABLE_PARAMS,
                      "att [6|9|reset|magcal] - IMU 姿态角：查看/切 6 或 9 轴/归零重校/磁力计标定");
 }

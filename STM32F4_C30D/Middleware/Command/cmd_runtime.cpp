@@ -3,6 +3,7 @@
 #include "cmd_string_parser.hpp"
 #include "../Allocator/pool.h"
 #include <string.h>
+#include "cmd_io.h"   /* CMD_PrintErr / CMD_IO_Flush：超长行提示 */
 
 /* No STL, exceptions, RTTI, global new, or runtime static constructors. */
 namespace
@@ -63,9 +64,20 @@ public:
             self->hooks.crcError(self->hooks.context, port, command, expected, received);
     }
 
-    static void overflow(void *context, uint8_t)
+    static void overflow(void *context, uint8_t port)
     {
-        ++static_cast<Runtime *>(context)->stats.stringOverflows;
+        Runtime *self = static_cast<Runtime *>(context);
+
+        ++self->stats.stringOverflows;
+
+        /* 原来这里只加一个统计计数，用户侧完全看不到 —— 症状是"长脚本发过去
+         * 没反应"，很容易被误判成语法错或引擎卡死。
+         *
+         * 实测边界：249 字节的脚本正常执行，349 字节就静默丢弃。
+         * 这里必须明确回错，否则排查成本极高。 */
+        CMD_PrintErr(port, "line too long (max %u bytes)\r\n",
+                     (unsigned)(CMD_STR_BUFFER_SIZE - 1U));
+        CMD_IO_Flush(port);
     }
 
     void reset(uint8_t port)

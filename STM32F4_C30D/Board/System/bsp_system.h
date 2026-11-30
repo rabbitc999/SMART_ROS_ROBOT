@@ -89,6 +89,7 @@ int32_t String_CompareWithoutCase(const char *str1, const char *str2, uint32_t m
 #include "bsp_soft_i2c.h"
 #include "bsp_imu.h"
 #include "bsp_oled.h"
+#include "bsp_watchdog.h"
 #include "bsp_pstwo.h"
 #include "bsp_gamepad.h"
 #include "bsp_attitude.h"

@@ -55,6 +55,14 @@ int main(void)
     /* 启动 1ms 节拍，硬实时任务从这一刻开始按周期运行 */
     Timer_TickInit();
 
+    /* 看门狗最后启动：IWDG 一旦开就无法用软件关闭，只能靠复位。
+       放在这里保证两件事都已完成：
+         1) ProgramTask_Init() 里已把 Watchdog_Feed 注册成 IDLE 钩子，
+            否则刚启狗就会因为没人喂而复位；
+         2) 所有外设初始化完毕，不会初始化到一半就超时。
+       不能放 Board_Init()：那时还没有任务表，钩子无从注册。 */
+    Watchdog_Init();
+
     while (1)
     {
         (void)Task_Loop();

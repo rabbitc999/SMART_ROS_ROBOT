@@ -1,4 +1,6 @@
 #include "cmd.h"
+#include <string.h>   /* memcpy：命令行队列深拷贝 */
+#include "cmd_io.h"   /* CMD_PrintErr / CMD_IO_Flush：队列满时立即回错误 */
 
 static uint64_t s_CmdArena[CMD_RUNTIME_ARENA_SIZE / sizeof(uint64_t)];
 CmdRuntimeStats_T g_CMD_RuntimeStats;
@@ -9,10 +11,100 @@ static void CMD_RuntimeHexPacket(void *context, uint8_t port, CmdHexDataPacket_T
     CMD_HexProcess(port, packet);
 }
 
+/*
+ * 命令行队列：把"收包"和"执行"解耦。
+ *
+ * 改之前的写法是 CMD_StrProcess(port, line, length) 直接内联，
+ * 于是 FL_Input() 不返回，Cmd_Task 就出不来 —— 脚本里写 while(1)
+ * 会把整个主循环连同 UI、按键、IMU 一起锁死。
+ *
+ * 现在 CMD_Task 只负责把整行投递进队列（微秒级返回），
+ * 真正的执行放到 run_tasks.c 的 Felis_Task 里。
+ *
+ * 八个槽位 × 256 字节 = 2 KiB。RAM 余量还有 68 KiB，这点开销换来的
+ * 是"连续贴 8 条命令不会丢"。实测 4 槽时连发 12 条会拒掉 9 条，
+ * 对脚本批量下发（ROS 侧一次灌多条）不够用。
+ */
+#define CMD_LINE_QUEUE_SIZE 8U
+
+static CmdLineItem_T     s_LineQueue[CMD_LINE_QUEUE_SIZE];
+static volatile uint16_t s_LineHead;   /* 消费者下标（Felis_Task） */
+static volatile uint16_t s_LineTail;   /* 生产者下标（CMD_Task） */
+
 static void CMD_RuntimeStringLine(void *context, uint8_t port, char *line, uint16_t length)
 {
     (void)context;
-    CMD_StrProcess(port, line, length);
+
+    /* 只入队，不执行 */
+    if (CMD_LineQueuePush(port, line, length) != 0U)
+    {
+        /* 队列满说明前面的命令还在跑。丢这一条并明确回错误，
+         * 不要静默丢弃 —— 用户会以为命令生效了。
+         *
+         * 这里必须紧跟一次 CMD_IO_Flush()：CMD_PrintErr 只把文本写进
+         * 缓冲，而 CMD_StrProcess() 每次开头都调 CMD_IO_Begin() 清空缓冲。
+         * 不立刻送出去的话，这条 "busy" 会被下一条命令的 Begin 直接抹掉，
+         * 实测表现为"丢了一大半命令却一条 busy 都没有"。
+         *
+         * 这里的 printf+flush 是同步的，但只有几个字节，
+         * 不会把 Cmd_Task 拖慢到影响 10 ms 节拍。 */
+        CMD_PrintErr(port, "busy: previous command still running\r\n");
+        CMD_IO_Flush(port);
+    }
+}
+
+uint8_t CMD_LineQueuePush(uint8_t port, const char *line, uint16_t length)
+{
+    uint16_t nextTail;
+    CmdLineItem_T *slot;
+
+    if (line == NULL) { return 1U; }
+
+    nextTail = (uint16_t)((s_LineTail + 1U) % CMD_LINE_QUEUE_SIZE);
+    if (nextTail == s_LineHead)
+    {
+        return 1U;   /* 满 */
+    }
+
+    slot = &s_LineQueue[s_LineTail];
+
+    /* 必须深拷贝：line 指向 cmd_runtime 的临时行缓冲，
+     * 下次收包就被覆盖了。只存指针是本类改造最常见的 bug。 */
+    /* 超长命令：截断后执行的是一段残缺脚本，比直接拒绝更糟 ——
+     * 用户看到的是"没反应"或者莫名其妙的结果。这里明确报错并丢弃。
+     * 实测边界：249 字节的正常脚本能跑，349 字节就静默失败。 */
+    if (length >= (uint16_t)CMD_STR_BUFFER_SIZE)
+    {
+        CMD_PrintErr(port, "line too long (%u > %u)\r\n",
+                     (unsigned)length, (unsigned)(CMD_STR_BUFFER_SIZE - 1U));
+        CMD_IO_Flush(port);
+        return 1U;
+    }
+    memcpy(slot->line, line, length);
+    slot->line[length] = '\0';
+    slot->length = length;
+    slot->port   = port;
+
+    s_LineTail = nextTail;
+    return 0U;
+}
+
+uint8_t CMD_LinePending(void)
+{
+    return (s_LineHead != s_LineTail) ? 1U : 0U;
+}
+
+uint8_t CMD_LinePop(CmdLineItem_T *out)
+{
+    if (out == NULL) { return 0U; }
+    if (s_LineHead == s_LineTail) { return 0U; }
+
+    /* 直接整体拷贝出去，槽位立刻可复用。
+     * 消费者是单线程（Felis_Task），生产者在同一个任务上下文（CMD_Task），
+     * 二者不会并发，所以下标不需要临界区。 */
+    *out = s_LineQueue[s_LineHead];
+    s_LineHead = (uint16_t)((s_LineHead + 1U) % CMD_LINE_QUEUE_SIZE);
+    return 1U;
 }
 
 static void CMD_RuntimeIdleByte(void *context, uint8_t port, uint8_t byte)

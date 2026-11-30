@@ -141,6 +141,36 @@ static void CMD_HexSetVelocity(uint16_t comX, CmdHexDataPacket_T *packet)
 }
 
 /**
+* @brief 紧急停车（0x0F）：立即把底盘速度归零
+* @param comX 串口号
+* @param packet HEX 数据包（payload 必须为空）
+* @retval 无
+* @note  与 0x05 发 (0,0) 的区别：
+*        1) **不进 HOST 控制源**。这是"停车"不是"设速度"，
+*           停了之后 LOCAL 的 motor 命令仍然有效，不会被看门狗接管逻辑干扰；
+*        2) **不吃安全闸**。停车在任何情况下都该允许 —— 电机已经因为
+*           使能关闭而停了，再回一个 SAFETY 错误反而误导上位机；
+*        3) payload 为空，8 字节都省了，链路出错时也更容易重发。
+*
+*        走 HEX 通道而不是字符串命令，是因为 HEX 完全不经过命令队列
+*        （CMD_RuntimeHexPacket 直接调 CMD_HexProcess），
+*        脚本卡死时这条照样能被处理 —— 这正是紧急停车需要的特性。
+*/
+static void CMD_HexStop(uint16_t comX, CmdHexDataPacket_T *packet)
+{
+    if ((packet->funcId != 0U) || (packet->dataLength != 0U))
+    {
+        CMD_HexTransmitError(comX, packet->commandId, CMD_HEX_ERROR_DATA_LENGTH);
+        return;
+    }
+
+    /* 不检查安全闸、不检查 g_MotorEnableFlag：
+       停车永远允许，而且要停得掉。 */
+    Chassis_Stop();
+    CMD_HexTransmitOk(comX, packet->commandId);
+}
+
+/**
  * @brief 发送一帧板级状态数据
  * @param comX 串口号
  * @param packet 请求包，仅使用 commandId / funcId 作为回包标识
@@ -590,6 +620,7 @@ static const CmdHexNode_T s_HexTable[] = {
     { 0x0CU, CMD_HexSafetyStatus }, /* 安全与底盘诊断（20 字节） */
     { 0x0DU, CMD_HexPeripheral },   /* 蜂鸣器 / 前照灯 / 尾灯 */
     { 0x0EU, CMD_HexSetBroadcast }, /* 0x04 状态帧广播周期 */
+    { 0x0FU, CMD_HexStop },        /* 紧急停车：底盘速度归零，不进 HOST 源、不吃安全闸 */
 };
 
 /**

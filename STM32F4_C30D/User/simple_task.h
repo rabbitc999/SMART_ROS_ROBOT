@@ -510,6 +510,28 @@ TaskRet_T Task_Exit(void);
  * @return 1=空闲，0=忙碌
  */
 uint8_t Task_IsIdle(void);
+
+/**
+ * @brief IDLE 钩子回调类型
+ * @note  在"所有到期任务都执行完、系统进入空闲"的那一刻被调用（Task_Loop 末尾）。
+ *        典型用途是喂看门狗：只有主循环真的转到空闲才喂，
+ *        某个任务卡死出不来时 isRunning 永远为 1，钩子不会被调用，狗自然会咬。
+ */
+typedef void (*Task_IdleCallback_T)(void);
+
+/**
+ * @brief  注册 IDLE 钩子
+ * @param  callback 回调；NULL 表示注销
+ * @note   回调在调度器上下文里同步执行，**不要**在里面再调 Task_Loop()，
+ *         也不要放阻塞操作 —— 它每轮主循环都会跑一次。
+ */
+void Task_SetIdleCallback(Task_IdleCallback_T callback);
+
+/**
+ * @brief  读取已注册的 IDLE 钩子
+ * @retval 回调指针；NULL 表示未注册
+ */
+Task_IdleCallback_T Task_GetIdleCallback(void);
 #endif
 
 #if TASK_USE_ADVANCE_FUNCTION

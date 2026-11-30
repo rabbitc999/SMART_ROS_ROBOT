@@ -333,6 +333,20 @@ void Task_RunTask(Task_T *taskPtr)
 /* 调度主循环 */
 /* =================================================================================== */
 
+
+/* IDLE 钩子：在 Task_Loop() 判定系统空闲时同步调用，用途是喂看门狗。
+   为什么钩在"空闲"这一刻而不是定时器里：定时器中断能进只说明时钟还在走，
+   说明不了任何任务还活着。isRunning==0 才是"所有到期任务都跑完了"的证据。 */
+static Task_IdleCallback_T s_IdleCallback = NULL;
+
+void Task_SetIdleCallback(Task_IdleCallback_T callback) {
+    s_IdleCallback = callback;
+}
+
+Task_IdleCallback_T Task_GetIdleCallback(void) {
+    return s_IdleCallback;
+}
+
 /**
  * @brief 任务调度主循环
  * @return 所有就绪任务中最小的周期值（用于动态调频）
@@ -394,6 +408,12 @@ uint16_t Task_Loop(void)
 
     /* 更新空闲标志 */
     s_TaskList.isIdleFlag = (isRunning == 0) ? 1 : 0;
+
+    /* 进入空闲：这是唯一喂狗点。有任务卡死时 isRunning 恒为 1，
+       钩子不会被调用，看门狗必然超时。 */
+    if (isRunning == 0 && s_IdleCallback != NULL) {
+        s_IdleCallback();
+    }
     return minPeriod > 0 ? minPeriod : 1;
 }
 

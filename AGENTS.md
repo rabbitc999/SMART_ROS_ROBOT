@@ -421,6 +421,147 @@ SMART_ROS_ROBOT/
 
     `gc reset` 在 `s_CallDepth != 0` 时**拒绝执行**——函数正在跑时它持有编译器和变量快照，
     重置会把它们抽走。
+
+42. **字符串命令的执行已与收包解耦（2026-12-01，实机验证）**
+
+    **原来是一个任务干两件事**：`Cmd_Task` → `CMD_Task()` → `CMD_PortProcess()`
+    里内联调 `CMD_StrProcess()` → `FL_Input()`。脚本不返回，`Cmd_Task` 就出不来，
+    于是 UI、按键、IMU 跟着一起停。
+
+    **现在拆成两个任务**：
+
+    | 任务 | 职责 | 周期 |
+    |---|---|---|
+    | `Cmd_Task` | 收串口、广播、清理统计 | 10 ms |
+    | `Felis_Task` | 从队列取一条命令行交给 `CMD_StrProcess()` 执行 | 队列空 20 ms，有货 0 |
+
+    队列在 `cmd.c`，8 槽 × 256 B = 2 KiB。`CMD_RuntimeStringLine()` 只入队不执行，
+    满了回 `busy` 并**立刻 flush**。
+
+    **实测**：脚本跑 900 次 while 期间，底盘节拍仍是 20001 µs（基线 20000），
+    UI / 按键 / IMU 全部正常；期间连发 10 条 `ping` 全部回 `pong`。
+
+    **三个踩出来的坑（别再犯）**：
+
+    1. **`busy` 必须紧跟 `CMD_IO_Flush()`**。`CMD_PrintErr` 只写缓冲，而
+       `CMD_StrProcess()` 每次开头都调 `CMD_IO_Begin()` 清空缓冲，
+       不立刻送出去的话这条错误会被下一条命令抹掉。
+       症状极具欺骗性：连发 12 条丢了 9 条，**却一条 busy 都没有**。
+    2. **入队必须深拷贝**。`CMD_RuntimeStringLine()` 的 `line` 指向运行时临时缓冲，
+       只存指针，等 `Felis_Task` 取出来时内容早被下一行覆盖了。
+    3. **命令行长上限是 `CMD_STR_BUFFER_SIZE = 256`**（`StringParser` 的 capacity）。
+       实测 **249 B 正常、349 B 静默丢弃**。超长时走 `StringParser` 的 `overflow` 回调，
+       原来只把 `stats.stringOverflows` 加一，用户侧完全看不到 —— 现象是「长脚本发过去没反应」，
+       极易误判成语法错。现已改为回 `line too long (max 255 bytes)`。
+       **写长脚本时注意分行**，不要指望一行塞下几千字节。
+
+    **指令预算 `FL_SetExecLimit()`**（`felis_engine.c`）：
+
+    ```c
+    FL_SetExecLimit(CMD_SCRIPT_EXEC_LIMIT);   /* CMD_StrProcess 里，默认 200000 */
+    FL_Input(comX, str);
+    FL_SetExecLimit(0U);                      /* 执行完清零 */
+    ```
+
+    全局共用一份预算，嵌套帧（`CallHandler` 再进 `RunCode`）**不重置**，
+    耗完即中止整条命令。`0` = 不限制，与旧版本行为一致。
+    **它不是 `FL_LOOP_ITER_MAX` 的替代**：后者数的是向后跳转次数（1000 次），
+    每个 `RunCode` 帧各一份，嵌套调用能绕过。两者并存，前者兜总时长，后者兜单帧循环。
+    实测 `while($k >= 0){...}` 这类死循环被 `FL_LOOP_ITER_MAX` 在 **0.06 秒**内掐掉。
+
+    **没有做的**：钩子**不**驱动 `Task_Loop()`。拆分之后调度器本身就保证其它任务在跑，
+    手动跑任务循环只会引入 `Cmd_Task` 重入和 `isIdleFlag` 被改写的风险，收益为零。
+
+43. **看门狗（IWDG）—— 已上机验证会咬（2026-12-01）**
+
+    超时 **3 秒**（`WATCHDOG_TIMEOUT_MS`），预分频 32、重装 2999。
+    `HAL_IWDG_MODULE_ENABLED` 已开启，`stm32f4xx_hal_iwdg.c` 已加入编译。
+
+    **喂狗点只有一个**：调度器的 IDLE 钩子。
+
+    ```c
+    /* run_tasks.c 的 RunTasks_Init() 末尾 */
+    Task_SetIdleCallback(Watchdog_Feed);
+    ```
+
+    `Task_Loop()` 里 `isRunning == 0` 时触发（`simple_task.c` 唯一置位 `isIdleFlag` 的地方）。
+    任一任务卡死出不来，`isRunning` 恒为 1，钩子不被调用，狗必然咬。
+
+    **`Watchdog_Init()` 放在 `main()` 的 `Timer_TickInit()` 之后、`while(1)` 之前**，
+    不能放 `Board_Init()`：那时任务表还没建，钩子无从注册，一启狗就会因为没人喂而复位。
+
+    **必须记住的四点**：
+
+    1. **不要在其它任务里调 `Watchdog_Feed()`**。那样任一个任务卡死都发现不了，
+       看门狗退化成"只会数数的哑巴"。唯一合法例外是 `Param_Save()`。
+    2. **`Param_Save()` 擦 Sector 7 前、后各喂一次**。擦除期间 CPU 取指挂起约 1 秒，
+       IDLE 钩子不会被调用；3 秒窗口被吃掉三分之一，不补喂的话 `param save` 会让板子重启（约束 16）。
+       **不要**在擦除过程中反复喂，那会把这段变成保护盲区。
+    3. **调试必须能暂停**：`Watchdog_Init()` 内置 `__HAL_DBGMCU_FREEZE_IWDG()`，
+       不冻结的话打断点板子就复位，完全没法调。
+    4. **`Watchdog_Init()` 里必须尽早抓 `RCC->CSR`**。复位标志读后清零（RMVF），
+       晚读就被别处清掉了，再也判不出"是不是狗咬的"。
+
+    **F4 的 IWDG 没有 Window 字段**（那是 F7/H7 的），`IWDG_InitTypeDef` 只有
+    `Prescaler` / `Reload`。F4 的窗口功能做在 WWDG 上，本工程用不到。
+
+    **实测记录（2026-12-01，COM7）**：
+
+    | 场景 | 结果 |
+    |---|---|
+    | 正常跑 10 秒 | 不复位，`wdt` 的喂狗计数从 489535 涨到 2884138 |
+    | `wdthang` 卡死主循环 | **约 3 秒后自动复位**，`wdt` 报 `本次复位: IWDG` |
+    | `param save`（擦 Flash 1 秒） | 不复位 |
+    | 脚本跑 900 次 while | 不复位 |
+
+    **两个诊断命令**：
+
+    ```
+    wdt      看门狗状态、喂狗次数、本次复位原因
+    reboot   软件复位（NVIC_SystemReset），`wdt` 随后报 "本次复位: SOFT"
+    ```
+
+    **`reboot` 的前身是 `wdthang`**：那个命令靠 `for(;;)__NOP();` 卡死主循环，
+    等 3 秒让看门狗咬。看门狗"该咬会咬"已经验证过（上面实测表第 2 行），
+    所以这个命令改成了一般的重启工具，用途是"把板子重启一下"，不再绕道看门狗。
+
+    ⚠️ **复位前要发提示，必须用 `UART_SendStringImm()` 而不是 `CMD_Printf` + `CMD_IO_Flush()`**。
+    `Flush` 只是把缓冲交给 `UART_SendArray()` 排进 TxFIFO，由 `UART_ProcessTx()`
+    在后续主循环里推进；而复位后主循环再也不转，队列里的字节一个都发不出去。
+    实测：`CMD_Printf + Flush + DWT_DelayMs(10)` 时 PC 端**收不到任何提示**；
+    换成阻塞式的 `UART_SendStringImm()` 后 13 字节正常送达。
+    **凡是"发完就要复位/停机"的地方都适用这条。**
+
+44. **仓库只收源码、文档和必要脚本，中间产物与可执行文件一律不入库**（2026-12-01）
+
+    **已清理的历史问题**：`Project/Sim` 改名为 `Simulation` 时，`.gitignore` 里
+    对应的几条 `Sim/*.exe` 规则失效了，导致 **5 个 exe（约 920 KB）被提交进仓库**，
+    连同 `oled_capture/_shot_tmp/` 下 26 个临时 BMP（约 620 KB）。
+    已用 `git rm --cached` 从索引移除（**磁盘文件保留**），并修正 `.gitignore`。
+
+    **现在的规则**：
+
+    | 类型 | 规则 |
+    |---|---|
+    | 所有可执行文件 | `*.exe`（全局） |
+    | 模拟器产物 | `Project/Simulation/**/*.exe`、`Project/Simulation/*.exe` |
+    | 旧路径兜底 | `Project/Sim/*.exe`（防旧 clone 残留被重新提交） |
+    | 抓屏中间产物 | `oled_capture/out/`、`oled_capture/out[0-9]*/`、`oled_capture/_shot_tmp/` |
+    | 编译中间件 | `*.o *.d *.elf *.bin *.hex *.axf *.map *.lst *.crf *.dep *.lnp` |
+
+    ⚠️ **改目录名时必须同步改 `.gitignore`**。这次的根因就是改名后没回头检查规则，
+    而 git 对"规则失效"没有任何提示 —— 文件会被静默提交，等仓库变大才会发现。
+    改名后跑一次 `git status --porcelain` 看有没有意外的二进制类文件冒出来。
+
+    ⚠️ **工具产出的中间目录要用固定名字并写进 `.gitignore`**。
+    `oled_capture/_shot_tmp/` 一开始没被忽略，每次抓屏都往里塞 26 个 BMP。
+    新增任何"导出/缓存/临时"目录时，同一次改动里就把忽略规则加上。
+
+    **验证忽略规则是否真的生效**（新建一个文件，看 git 认不认）：
+
+    ```bash
+    git check-ignore -v path/to/file    # 有输出=被忽略，无输出=会被提交
+    ```
 ---
 
 ## 5. 代码规范（照搬 H743 工程）
@@ -587,6 +728,7 @@ ICM20948 @0x68 且 1 g 落在 Z 轴、**PD3 使能开关与 PE0 急停**、**BT1
    | `0x0C` | 安全与底盘诊断 | 空 → 20B DATA | 见下方布局 |
    | `0x0D` | 外设控制 | 5B `[dev][p1][p2][p3][p4]` | 蜂鸣/前照灯/尾灯颜色/尾灯模式 |
    | `0x0E` | 设置广播周期 | 2B `>H` ms | 0 = 关；非 0 夹到 ≥10 ms；与字符串 `bcast` 共用状态 |
+   | `0x0F` | **紧急停车** | 空 | 底盘速度清零、切回 LOCAL 源、中止校准；**不吃安全闸** |
 
    **0x0C 的 20 字节**（现场判"车为什么不动"的第一站）：
    `0..3` uint32 标志位（bit0 硬件使能 / bit1 急停锁存 / bit2 软件使能 / bit3 控制源 HOST /

@@ -153,10 +153,10 @@ static int s_CheckEnabled = 1;
 
 /**
  * @brief  按名称查找用户变量槽（内部函数）
- * @param  ctx: 通道上下文
- * @param  name: 变量名（不含前缀 $）
- * @retval 槽下标；未命中返回 -1
- * @note   先比较预存哈希再比较字符串，加速命中判定。
+ * @param  ctx: 通道上下�?
+ * @param  name: 变量名（不含前缀 $�?
+ * @retval 槽下标；未命中返�?-1
+ * @note   先比较预存哈希再比较字符串，加速命中判定�?
  */
 static int UserVarIndex(Context_T *ctx, const char *name)
 {
@@ -171,9 +171,9 @@ static int UserVarIndex(Context_T *ctx, const char *name)
 }
 
 /**
- * @brief  取变量槽，不存在则新建（内部函数）
- * @param  ctx: 通道上下文
- * @param  name: 变量名
+ * @brief  取变量槽，不存在则新建（内部函数�?
+ * @param  ctx: 通道上下�?
+ * @param  name: 变量�?
  * @retval 槽下标；槽满返回 -1
  */
 static int UserVarEnsure(Context_T *ctx, const char *name)
@@ -227,8 +227,8 @@ static int VarReader(const char *name, FelisValueData_T *out)
 
 /**
  * @brief  跳过空白字符（内部函数）
- * @param  pp: 指向扫描指针的指针，前移至首个非空白处
- * @retval 无
+ * @param  pp: 指向扫描指针的指针，前移至首个非空白�?
+ * @retval �?
  */
 static void SkipSpaces(const char **pp)
 {
@@ -324,11 +324,11 @@ static void TrimCopy(const char *s, int len, char *out, size_t cap)
 
 /**
  * @brief  把值渲染进调用方缓冲区（内部函数）
- * @param  v: 源值
- * @param  buf: 输出缓冲区
- * @param  cap: 缓冲区容量
- * @retval 无
- * @note   容量不足时截断，保证 '\0' 结尾。
+ * @param  v: 源�?
+ * @param  buf: 输出缓冲�?
+ * @param  cap: 缓冲区容�?
+ * @retval �?
+ * @note   容量不足时截断，保证 '\0' 结尾�?
  */
 static void ValueToString(const FLVal_T *v, char *buf, size_t cap)
 {
@@ -374,9 +374,9 @@ static int EvalExprBc(const ExprCode_T *bc, const char *expr, FelisValueData_T *
 }
 
 /**
- * @brief  表达式值的真值判断（内部函数）
- * @param  v: 目标值
- * @retval 真/假；nil、数值 0、空串、空集合为假
+ * @brief  表达式值的真值判断（内部函数�?
+ * @param  v: 目标�?
+ * @retval �?假；nil、数�?0、空串、空集合为假
  */
 static int ExprTruthy(const FelisValueData_T *v)
 {
@@ -460,15 +460,15 @@ static int ExecCommandLine(Context_T *ctx, const char *line,
                            char *capOut, size_t capCap); /* forward */
 
 /**
- * @brief  展开一处命令替换 {cmd}（内部函数）
- * @param  ctx: 通道上下文
+ * @brief  展开一处命令替�?{cmd}（内部函数）
+ * @param  ctx: 通道上下�?
  * @param  s: 展开中的文本
- * @param  pos: '{' 所在下标
- * @param  out: 输出缓冲区
- * @param  cap: 输出缓冲区容量
+ * @param  pos: '{' 所在下�?
+ * @param  out: 输出缓冲�?
+ * @param  cap: 输出缓冲区容�?
  * @param  pLen: 输出展开文本长度
- * @retval 前进后的下标；失败返回 -1
- * @note   命令输出经 stdout 捕获后回填文本；嵌套替换递归处理。
+ * @retval 前进后的下标；失败返�?-1
+ * @note   命令输出�?stdout 捕获后回填文本；嵌套替换递归处理�?
  */
 static int ExpandOneCmdSubst(Context_T *ctx, const char *s, int pos,
                              char *out, size_t cap, size_t *pLen)
@@ -1239,15 +1239,15 @@ static int IsMultiLhs(const char *lhs)
 }
 
 /**
- * @brief  执行赋值语句（内部函数）
- * @param  ctx: 通道上下文
+ * @brief  执行赋值语句（内部函数�?
+ * @param  ctx: 通道上下�?
  * @param  lhs: 赋值左值文本（可含逗号分隔的多重赋值）
  * @param  op: 赋值运算符
  * @param  exprText: 右值表达式文本
- * @param  bc: 右值预编译字节码（无则为 NULL）
- * @retval 0 成功；负数表示错误
- * @note   bc 有效时跳过文本展开直接执行字节码；多重左值
- *         按函数多返回值的元组顺序拆分。
+ * @param  bc: 右值预编译字节码（无则�?NULL�?
+ * @retval 0 成功；负数表示错�?
+ * @note   bc 有效时跳过文本展开直接执行字节码；多重左�?
+ *         按函数多返回值的元组顺序拆分�?
  */
 static int DoAssign(Context_T *ctx, const char *lhs, int op, const char *exprText,
                     const ExprCode_T *bc)
@@ -1558,9 +1558,9 @@ typedef struct
 /**
  * @brief  初始化语句编译器（内部函数）
  * @param  c: 编译器上下文
- * @retval 0 成功；内存不足返回 -1
- * @note   经 FELIS_MALLOC 动态分配指令池与帧栈，容量为
- *         FL_PROG_MAX 与 FL_NEST_MAX。
+ * @retval 0 成功；内存不足返�?-1
+ * @note   �?FELIS_MALLOC 动态分配指令池与帧栈，容量�?
+ *         FL_PROG_MAX �?FL_NEST_MAX�?
  */
 /* Compiler backing store, statically allocated instead of malloc'd.
  *
@@ -1742,10 +1742,10 @@ static void CompilerReleaseStore(Compiler_T *c)
 }
 
 /**
- * @brief  释放语句编译器资源（内部函数）
+ * @brief  释放语句编译器资源（内部函数�?
  * @param  c: 编译器上下文
- * @retval 无
- * @note   同时释放惰性分配的字节码池及其持有引用。
+ * @retval �?
+ * @note   同时释放惰性分配的字节码池及其持有引用�?
  */
 static void CompilerFree(Compiler_T *c)
 {
@@ -1764,14 +1764,14 @@ static void CompilerFree(Compiler_T *c)
 }
 
 /**
- * @brief  追加一条语句指令（内部函数）
+ * @brief  追加一条语句指令（内部函数�?
  * @param  c: 编译器上下文
  * @param  op: 指令类别
- * @param  sub: 子类别
+ * @param  sub: 子类�?
  * @param  a: 附加参数
- * @param  lhs: 赋值左值文本
+ * @param  lhs: 赋值左值文�?
  * @param  text: 语句原文
- * @retval 0 成功；容量超限返回 -1
+ * @retval 0 成功；容量超限返�?-1
  */
 static int CEmit(Compiler_T *c, uint8_t op, uint8_t sub, int a,
                  const char *lhs, const char *text)
@@ -2669,13 +2669,48 @@ static int EvalMultiExpr(Context_T *ctx, const char *text, FLVal_T *out)
 }
 /**
  * @brief  执行语句字节码主循环（内部函数）
- * @param  ctx: 通道上下文
- * @param  c: 已完成编译的编译器
- * @param  pRet: 输出顶层返回值（可为 NULL）
- * @retval 0 成功；负数表示运行错误
- * @note   线性扫描指令流：赋值、表达式求值、条件跳转、
- *         循环回边、guard 与重定向均在此处理。
+ * @param  ctx: 通道上下�?
+ * @param  c: 已完成编译的编译�?
+ * @param  pRet: 输出顶层返回值（可为 NULL�?
+ * @retval 0 成功；负数表示运行错�?
+ * @note   线性扫描指令流：赋值、表达式求值、条件跳转�?
+ *         循环回边、guard 与重定向均在此处理�?
  */
+/* ---- ָ��Ԥ�㣨Lua ʽ hook �������棩 ----
+ *
+ * Ϊʲô��Ҫ����ԭ�е� FL_LOOP_ITER_MAX ֻ��"�����ת����"������
+ * backwards ��ÿ�� RunCode ֡����һ�� ���� Ƕ�׺������ø��Զ���һǧ�ζ�ȡ�
+ * һ���������������á�����ѭ���������ܶ���ָ������ƹ�����
+ *
+ * �������"ȫ��ָ��Ԥ��"��һ�����붥��ִ�У��͸�һ����ָ�������ޣ�
+ * ����Ƕ��֡������һ�����������������ֹ����ִ�С�
+ *
+ * ���壺
+ *   s_BudgetLimit == 0  ���ޣ�Ĭ�ϣ���Ϊ��֮ǰ��ȫһ�£�
+ *   s_BudgetLeft  �ݼ����� 0 ʱ�� ctx->propagate �� VM ����˳�
+ *
+ * Ƕ�׵��ã�CallHandler �ٽ� RunCode����������Ԥ�� ���� ֻ���������һ�Ρ�
+ */
+static uint32_t s_BudgetLimit = 0U;
+static uint32_t s_BudgetLeft  = 0U;
+static uint8_t  s_BudgetDepth = 0U;
+
+/**
+ * @brief ���õ��νű�ִ�е�ָ��������
+ * @param limit ���ޣ�0 ��ʾ������
+ * @note  �� CMD_StrProcess �� FL_Input ֮ǰ���ã�ִ�н������Զ����㡣
+ *        0 ��Ĭ��ֵ��������ɰ汾��ȫ��ͬ����Ϊ��
+ */
+void FL_SetExecLimit(uint32_t limit)
+{
+    s_BudgetLimit = limit;
+}
+
+uint32_t FL_GetExecLimit(void)
+{
+    return s_BudgetLimit;
+}
+
 static int RunCode(Context_T *ctx, Compiler_T *c, FLVal_T *pRet)
 {
     int pc = 0;
@@ -2683,6 +2718,23 @@ static int RunCode(Context_T *ctx, Compiler_T *c, FLVal_T *pRet)
     int rc = 0;
     Context_T *prevCtx = s_ActiveCtx;
     s_ActiveCtx = ctx;
+
+    /* ֻ����������ʱ����Ԥ�㣻Ƕ��֡����ͬһ��ʣ���� */
+    if (s_BudgetDepth == 0U)
+    {
+        s_BudgetLeft = s_BudgetLimit;
+    }
+
+    /* Ԥ���Ѻľ������֡"�뿪"֮������߻������ٽ��µ�֡
+     * ��������ִ���ߵ�����һ������ + RunCode ·������
+     * ����ֱ�Ӳ���ѭ��������ֹ״̬һ·����ȥ�� */
+    if (s_BudgetLimit != 0U && s_BudgetLeft == 0U && s_BudgetDepth > 0U)
+    {
+        s_ActiveCtx = prevCtx;
+        return rc;
+    }
+
+    s_BudgetDepth++;
     while (pc >= 0 && pc < c->count)
     {
         /* lightweight error propagation: `?` / `guard` set this flag; abort
@@ -2710,6 +2762,21 @@ static int RunCode(Context_T *ctx, Compiler_T *c, FLVal_T *pRet)
             ctx->status = -1;
             break;
         }
+        /* ---- ָ��Ԥ���飨ÿִ��һ����һ�Σ�----
+         * ����ȡָ��֮ǰ����֤����ֹ������������������á�
+         * limit==0 ʱֻ��һ�� uint32 �жϣ�-O1 �¿����ɺ��ԡ� */
+        if (s_BudgetDepth > 0U && s_BudgetLeft != 0U)
+        {
+            if (s_BudgetLeft == 1U)
+            {
+                s_BudgetLeft = 0U;
+                CMD_PrintErr(ctx->comX, "script aborted: instruction limit reached\r\n");
+                pc = c->count;      /* �뿪��ǰ֡ */
+                break;
+            }
+            s_BudgetLeft--;
+        }
+
         Inst_T *ins = &c->code[pc];
         switch (ins->op)
         {
@@ -2839,6 +2906,10 @@ static int RunCode(Context_T *ctx, Compiler_T *c, FLVal_T *pRet)
         }
     }
     s_ActiveCtx = prevCtx;
+    if (s_BudgetDepth > 0U)
+    {
+        s_BudgetDepth--;
+    }
     return rc;
 }
 
@@ -2848,10 +2919,10 @@ static int RunCode(Context_T *ctx, Compiler_T *c, FLVal_T *pRet)
 
 /**
  * @brief  注册定时任务（内部函数）
- * @param  ctx: 通道上下文
- * @param  periodic: 非 0 表示周期任务（every），否则为单次（after）
- * @param  payload: "毫秒|程序" 形式的载荷
- * @retval 0 成功；定时器表满或格式错误返回 -1
+ * @param  ctx: 通道上下�?
+ * @param  periodic: �?0 表示周期任务（every），否则为单次（after�?
+ * @param  payload: "毫秒|程序" 形式的载�?
+ * @retval 0 成功；定时器表满或格式错误返�?-1
  */
 static int RegisterTimer(Context_T *ctx, int periodic, const char *payload)
 {
@@ -2912,13 +2983,13 @@ static void ErrorSink(const FLVal_T *err)
 
 /**
  * @brief  函数调用回调实现（内部函数）
- * @param  name: 函数名
+ * @param  name: 函数�?
  * @param  args: 实参数组
  * @param  argc: 实参个数
- * @param  out: 输出返回值
+ * @param  out: 输出返回�?
  * @retval 0 成功；未定义调用返回 -1
- * @note   命令与函数统一路由：先查用户函数表与命令表，
- *         再尝试内置调用。
+ * @note   命令与函数统一路由：先查用户函数表与命令表�?
+ *         再尝试内置调用�?
  */
 /* Copy the variable table (and $? status) so the call can be undone. */
 static void VarSnapshotTake(Context_T *ctx, VarSnapshot_T *snap)
@@ -3279,12 +3350,12 @@ static int CallHandler(const char *name, FLVal_T *args, int argc, FLVal_T *out)
 
 /**
  * @brief  timer 内置命令处理函数
- * @param  comX: 串口号
+ * @param  comX: 串口�?
  * @param  argc: 参数个数（含命令名）
  * @param  argv: 参数列表
- * @retval 0 成功；负数表示错误
- * @note   子命令经 FL_TimerTick 以 10ms 节拍驱动，须由外部
- *         调度器周期调用。
+ * @retval 0 成功；负数表示错�?
+ * @note   子命令经 FL_TimerTick �?10ms 节拍驱动，须由外�?
+ *         调度器周期调用�?
  */
 static int CmdTimer(uint16_t comX, int argc, char **argv)
 {
@@ -3328,10 +3399,10 @@ static int CmdTimer(uint16_t comX, int argc, char **argv)
 
 /**
  * @brief  初始化引擎并注册内置 echo/timer 命令
- * @param  无
- * @retval 无
+ * @param  �?
+ * @retval �?
  * @note   清空各通道上下文与函数表后写入内置注册项；
- *         全局只需调用一次，内存分配器须先配置。
+ *         全局只需调用一次，内存分配器须先配置�?
  */
 void FL_Init(void)
 {
@@ -3362,10 +3433,10 @@ void FL_Init(void)
 }
 
 /**
- * @brief  注册可从脚本调用的点分名 C 函数表
- * @param  table: {"名称", 函数} 表数组
+ * @brief  注册可从脚本调用的点分名 C 函数�?
+ * @param  table: {"名称", 函数} 表数�?
  * @param  count: 表项个数
- * @retval 0 成功；表满返回 -1
+ * @retval 0 成功；表满返�?-1
  */
 int FL_RegisterCFuncs(const ShCFuncEntry_T *table, int count)
 {
@@ -3373,11 +3444,11 @@ int FL_RegisterCFuncs(const ShCFuncEntry_T *table, int count)
 }
 
 /**
- * @brief  注册（或替换）一条命令
- * @param  name: 命令名
+ * @brief  注册（或替换）一条命�?
+ * @param  name: 命令�?
  * @param  func: 处理函数
  * @retval 0 成功；命令表已满返回 -1
- * @note   匹配忽略大小写；同名重复注册时覆盖旧处理函数。
+ * @note   匹配忽略大小写；同名重复注册时覆盖旧处理函数�?
  */
 int FL_RegisterCommand(const char *name, ShCommandFunc_T func)
 {
@@ -3409,10 +3480,10 @@ static void EnsureDollarName(char *dst, size_t cap, const char *name)
 }
 
 /**
- * @brief  声明外部提供的（系统）变量及其类型
- * @param  name: 变量名（可含或不含前缀 $）
- * @param  type: 类型码：'i' 整数、'f' 浮点、's' 字符串、'a' 数组、
- *         'd' 字典、'e' 集合、't' 元组、'n' nil
+ * @brief  声明外部提供的（系统）变量及其类�?
+ * @param  name: 变量名（可含或不含前缀 $�?
+ * @param  type: 类型码：'i' 整数�?f' 浮点�?s' 字符串�?a' 数组�?
+ *         'd' 字典�?e' 集合�?t' 元组�?n' nil
  * @retval 0 成功；声明表已满返回 -1
  */
 int FL_DeclareVar(const char *name, char type)
@@ -3431,11 +3502,11 @@ int FL_DeclareVar(const char *name, char type)
 }
 
 /**
- * @brief  向所有通道播撒系统变量值
- * @param  name: 变量名（可含或不含前缀 $）
- * @param  value: 任意 FLVal_T 值（可为集合类型）
- * @retval 无
- * @note   各通道各持一份引用计数副本，值须为只读语义使用。
+ * @brief  向所有通道播撒系统变量�?
+ * @param  name: 变量名（可含或不含前缀 $�?
+ * @param  value: 任意 FLVal_T 值（可为集合类型�?
+ * @retval �?
+ * @note   各通道各持一份引用计数副本，值须为只读语义使用�?
  */
 void FL_SetSystemValue(const char *name, const FLVal_T *value)
 {
@@ -3451,10 +3522,10 @@ void FL_SetSystemValue(const char *name, const FLVal_T *value)
 }
 
 /**
- * @brief  向所有通道播撒整数型系统变量值
- * @param  name: 变量名（可含或不含前缀 $）
- * @param  value: 整数值
- * @retval 无
+ * @brief  向所有通道播撒整数型系统变量�?
+ * @param  name: 变量名（可含或不含前缀 $�?
+ * @param  value: 整数�?
+ * @retval �?
  */
 void FL_SetSystemInt(const char *name, int32_t value)
 {
@@ -3478,10 +3549,10 @@ typedef struct
 } CheckCtx_T;
 
 /**
- * @brief  静态检查中登记局部变量（内部函数）
+ * @brief  静态检查中登记局部变量（内部函数�?
  * @param  cc: 检查上下文
- * @param  name: 变量名
- * @retval 无
+ * @param  name: 变量�?
+ * @retval �?
  */
 static void CkAddVar(CheckCtx_T *cc, const char *name)
 {
@@ -3495,8 +3566,8 @@ static void CkAddVar(CheckCtx_T *cc, const char *name)
 }
 
 /**
- * @brief  判断是否为内置变量（内部函数）
- * @param  name: 变量名（不含前缀 $）
+ * @brief  判断是否为内置变量（内部函数�?
+ * @param  name: 变量名（不含前缀 $�?
  * @retval 是内置变量返回非 0
  */
 static int CkIsBuiltinVar(const char *name)
@@ -3508,8 +3579,8 @@ static int CkIsBuiltinVar(const char *name)
 /**
  * @brief  判断变量是否已声明或登记（内部函数）
  * @param  cc: 检查上下文
- * @param  name: 变量名
- * @retval 已知返回非 0
+ * @param  name: 变量�?
+ * @retval 已知返回�?0
  */
 static int CkVarKnown(CheckCtx_T *cc, const char *name)
 {
@@ -3538,10 +3609,10 @@ static int CkVarKnown(CheckCtx_T *cc, const char *name)
 }
 
 /**
- * @brief  静态检查变量回调（内部函数）
- * @param  name: 变量名
+ * @brief  静态检查变量回调（内部函数�?
+ * @param  name: 变量�?
  * @param  ud: 检查上下文
- * @retval 0 放行；未知变量返回 -1 并输出诊断
+ * @retval 0 放行；未知变量返�?-1 并输出诊�?
  */
 static int CkOnVar(const char *name, void *ud)
 {
@@ -3555,8 +3626,8 @@ static int CkOnVar(const char *name, void *ud)
 }
 
 /**
- * @brief  判断是否为内置函数（内部函数）
- * @param  name: 函数名
+ * @brief  判断是否为内置函数（内部函数�?
+ * @param  name: 函数�?
  * @retval 是内置函数返回非 0
  */
 static int CkIsBuiltinFunc(const char *name)
@@ -3568,11 +3639,11 @@ static int CkIsBuiltinFunc(const char *name)
 }
 
 /**
- * @brief  静态检查调用回调（内部函数）
- * @param  name: 函数名
+ * @brief  静态检查调用回调（内部函数�?
+ * @param  name: 函数�?
  * @param  argc: 参数个数
  * @param  ud: 检查上下文
- * @retval 0 放行；未知函数返回 -1 并输出诊断
+ * @retval 0 放行；未知函数返�?-1 并输出诊�?
  */
 static int CkOnCall(const char *name, int argc, void *ud)
 {
@@ -3599,11 +3670,11 @@ static int CkOnCall(const char *name, int argc, void *ud)
 }
 
 /**
- * @brief  静态检查中预先收集赋值左值（内部函数）
+ * @brief  静态检查中预先收集赋值左值（内部函数�?
  * @param  cc: 检查上下文
- * @param  lhs: 赋值左值文本
- * @retval 无
- * @note   左值先登记再检查右值，避免自引用误报。
+ * @param  lhs: 赋值左值文�?
+ * @retval �?
+ * @note   左值先登记再检查右值，避免自引用误报�?
  */
 static void CkCollectLhs(CheckCtx_T *cc, const char *lhs)
 {
@@ -3633,10 +3704,10 @@ static void CkCollectLhs(CheckCtx_T *cc, const char *lhs)
 }
 
 /**
- * @brief  静态检查一段语句文本（内部函数）
+ * @brief  静态检查一段语句文本（内部函数�?
  * @param  cc: 检查上下文
  * @param  text: 语句文本
- * @retval 无
+ * @retval �?
  */
 static void CkCheckText(CheckCtx_T *cc, const char *text)
 {
@@ -3655,9 +3726,9 @@ static void CkCheckText(CheckCtx_T *cc, const char *text)
 /**
  * @brief  静态检查文本内的插值与命令替换（内部函数）
  * @param  cc: 检查上下文
- * @param  text: 待检查文本
- * @retval 无
- * @note   双引号插值内的表达式经 Felis_CheckExpr 复查。
+ * @param  text: 待检查文�?
+ * @retval �?
+ * @note   双引号插值内的表达式�?Felis_CheckExpr 复查�?
  */
 static void CkCheckInterps(CheckCtx_T *cc, const char *text)
 {
@@ -3712,9 +3783,9 @@ static void CkCheckInterps(CheckCtx_T *cc, const char *text)
 /**
  * @brief  对程序做静态分析而不执行
  * @param  program: 程序文本
- * @retval 发现的问题数（0 表示无问题）
+ * @retval 发现的问题数�? 表示无问题）
  * @note   逐语句编译解析并复查变量与函数引用，
- *         诊断信息输出到 stderr。
+ *         诊断信息输出�?stderr�?
  */
 int FL_Check(const char *program)
 {
@@ -3797,16 +3868,16 @@ int FL_Check(const char *program)
 }
 
 /**
- * @brief  开关执行期静态检查
- * @param  on: 非 0 开启（默认开启）
- * @retval 无
+ * @brief  开关执行期静态检�?
+ * @param  on: �?0 开启（默认开启）
+ * @retval �?
  */
 void FL_SetCheckEnabled(int on) { s_CheckEnabled = (on != 0); }
 
 /**
- * @brief  获取指定通道上一条命令的状态（$?）
- * @param  comX: 串口号
- * @retval 状态值
+ * @brief  获取指定通道上一条命令的状态（$?�?
+ * @param  comX: 串口�?
+ * @retval 状态�?
  */
 int32_t FL_GetStatus(uint16_t comX)
 {
@@ -3815,11 +3886,11 @@ int32_t FL_GetStatus(uint16_t comX)
 }
 
 /**
- * @brief  立即执行一段完整程序
- * @param  comX: 串口号
+ * @brief  立即执行一段完整程�?
+ * @param  comX: 串口�?
  * @param  program: 完整程序文本
- * @retval 0 成功；负数表示错误
- * @note   执行前运行静态检查（开启时），不通过则拒绝执行。
+ * @retval 0 成功；负数表示错�?
+ * @note   执行前运行静态检查（开启时），不通过则拒绝执行�?
  */
 int FL_Execute(uint16_t comX, const char *program)
 {
@@ -3876,12 +3947,12 @@ static int CountBraceDelta(const char *line)
 }
 
 /**
- * @brief  送入一行输入
- * @param  comX: 串口号
- * @param  line: 命令行文本
- * @retval 0 成功；负数表示错误
+ * @brief  送入一行输�?
+ * @param  comX: 串口�?
+ * @param  line: 命令行文�?
+ * @retval 0 成功；负数表示错�?
  * @note   支持懒块收集：检测到大括号开块后缓存行，
- *         收到收尾大括号时整块编译执行；abort 中止收集。
+ *         收到收尾大括号时整块编译执行；abort 中止收集�?
  */
 int FL_Input(uint16_t comX, const char *line)
 {
@@ -3955,11 +4026,11 @@ int FL_Input(uint16_t comX, const char *line)
 }
 
 /**
- * @brief  推进全部定时任务一个 10ms 节拍
- * @param  无
- * @retval 无
- * @note   到期任务经 FL_Execute 在当前上下文执行；
- *         周期任务自动重置倒计时，单次任务执行后移除。
+ * @brief  推进全部定时任务一�?10ms 节拍
+ * @param  �?
+ * @retval �?
+ * @note   到期任务�?FL_Execute 在当前上下文执行�?
+ *         周期任务自动重置倒计时，单次任务执行后移除�?
  */
 void FL_TimerTick(void)
 {
@@ -3980,8 +4051,8 @@ void FL_TimerTick(void)
 
 /**
  * @brief  清除全部定时任务
- * @param  无
- * @retval 无
+ * @param  �?
+ * @retval �?
  */
 void FL_TimerClear(void)
 {
