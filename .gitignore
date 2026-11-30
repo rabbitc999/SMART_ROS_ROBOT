@@ -1,0 +1,66 @@
+# ===== 构建产物 =====
+# build_check.sh 的输出：.o / .d / .elf / .bin 全在这里
+STM32F4_C30D/Project/CMake/obj/
+STM32F4_C30D/Project/Sim/sim.exe
+STM32F4_C30D/Project/Sim/felis_sim.exe
+STM32F4_C30D/Project/Sim/felis_sim_dt.exe
+# 改名前的历史构建产物，保留忽略以免误提交
+STM32F4_C30D/Project/Sim/sh_sim.exe
+STM32F4_C30D/Project/Sim/sh_sim_dt.exe
+
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.axf
+*.map
+*.lst
+*.crf
+*.dep
+*.lnp
+*.ief
+*.build_log.htm
+
+# ===== Keil MDK（当前工程只用命令行 CMake，若日后恢复 MDK 工程则生效）=====
+Objects/
+Listings/
+DebugConfig/
+RTE/
+*.uvguix.*
+*.uvopt.bak
+*.uvproj.bak
+JLinkLog.txt
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# ===== LaTeX（文档配图的中间产物）=====
+*.aux
+*.log
+*.out
+*.toc
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+
+# ===== 编辑器 / 系统 =====
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ===== 临时文件 =====
+*.tmp
+*.bak
+~$*
+
+# ===== 本机运行时产物 =====
+# 串口 ISP / 调参时临时 dump 的参数区，属具体那台车的标定，不入仓
+STM32F4_C30D/Project/CMake/param_backup.txt

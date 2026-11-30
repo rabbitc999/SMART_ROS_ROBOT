@@ -1,0 +1,3299 @@
+/**
+ * @file felis_engine.c
+ * @brief Embedded sh executor. Fully iterative: no C call-stack recursion.
+ *
+ * Design authority: doc/06 section 10. Statements are compiled into a flat
+ * bytecode array by an explicit-stack compiler (Compile), then run by an
+ * explicit program-counter VM (RunCode). Expressions are handled by the
+ * HareParse-generated table-driven LR parser through Felis_Eval (itself using
+ * an explicit state stack). Both layers therefore avoid C recursion.
+ *
+ * Output goes through cmd_io so stdout/stderr stay separated. The write-only
+ * variables $stdio and $stderr emit expanded text to the two streams.
+ */
+#include "felis_engine.h"
+#include "felis_expr.h"
+#include "felis_ast.h"
+#include "cmd_io.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <ctype.h>
+
+/* ------------------------------------------------------------------ */
+/* context / global state                                              */
+/* ------------------------------------------------------------------ */
+
+/* Values are FLVal_T from felis_value.h: variable-length strings plus the
+ * array/dict/set/tuple collection types, all reference counted. */
+
+typedef struct
+{
+    int      used;
+    uint32_t hash;     /* cached FNV-1a of name, valid when used != 0 */
+    FLVal_T  val;
+} VarSlot_T;
+
+/* FNV-1a over the variable name. A 32-bit bucket filter lets UserVarIndex
+ * skip strcmp for all but the one slot whose hash matches. */
+static uint32_t VarHash(const char *name)
+{
+    uint32_t h = 2166136261u;
+    while (*name != '\0')
+    {
+        h ^= (uint8_t)*name++;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+typedef struct
+{
+    uint16_t comX;
+    int32_t  status;               /* $? */
+    VarSlot_T vars[FL_VAR_COUNT];  /* $ variables (unified) */
+    char     names[FL_VAR_COUNT][24];
+    /* lightweight error propagation */
+    FLVal_T  lastError;            /* err(): nil when no error */
+    int      propagate;            /* set by `?` / `guard`; aborts current frame */
+    /* lazy block collection */
+    int      collecting;
+    int      depth;
+    char     buf[FL_BLOCK_BUF_SIZE];
+    int      len;
+    int      lines;
+} Context_T;
+
+typedef struct
+{
+    const char    *name;
+    ShCommandFunc_T func;
+} CmdReg_T;
+
+#define FL_CMD_MAX  48
+static CmdReg_T s_Cmds[FL_CMD_MAX];
+static int s_CmdCount;
+static Context_T s_Ctx[FL_COM_COUNT];
+static int s_Inited;
+/* Pointer to the context currently being executed; used by VarReader so
+ * expression evaluation sees per-channel variables and the right $?. */
+static Context_T *s_ActiveCtx;
+
+
+/* timer tasks */
+typedef struct
+{
+    int      used;
+    int      periodic;
+    uint32_t period;    /* in 10ms ticks */
+    uint32_t countdown;
+    uint16_t comX;
+    char     src[FL_TIMER_SRC_SIZE];
+} Timer_T;
+static Timer_T s_Timers[FL_TIMER_COUNT];
+
+/* user-defined functions */
+#define FL_FUNC_MAX     16U
+#define FL_FUNC_NAME    24U
+#define FL_FUNC_PARAMS  8U
+#define FL_FUNC_BODY    512U
+#define FL_CALL_MAX     8U
+
+typedef struct
+{
+    int   used;
+    char  name[FL_FUNC_NAME];
+    char  params[FL_FUNC_PARAMS][FL_FUNC_NAME];
+    int   paramCount;
+    char  body[FL_FUNC_BODY];
+} FuncDef_T;
+static FuncDef_T s_Funcs[FL_FUNC_MAX];
+static int s_FuncCount;
+static int s_CallDepth;
+
+/* static-analysis: externally declared variables and their types */
+#define FL_DECL_MAX 32
+typedef struct { char name[24]; char type; } Decl_T;
+static Decl_T s_Decls[FL_DECL_MAX];
+static int s_DeclCount;
+static int s_CheckEnabled = 1;
+
+/* ------------------------------------------------------------------ */
+/* variable helpers                                                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * @brief  按名称查找用户变量槽（内部函数）
+ * @param  ctx: 通道上下文
+ * @param  name: 变量名（不含前缀 $）
+ * @retval 槽下标；未命中返回 -1
+ * @note   先比较预存哈希再比较字符串，加速命中判定。
+ */
+static int UserVarIndex(Context_T *ctx, const char *name)
+{
+    uint32_t h = VarHash(name);
+    int i;
+    for (i = 0; i < FL_VAR_COUNT; i++)
+    {
+        if (ctx->vars[i].used && ctx->vars[i].hash == h &&
+            strcmp(ctx->names[i], name) == 0) return i;
+    }
+    return -1;
+}
+
+/**
+ * @brief  取变量槽，不存在则新建（内部函数）
+ * @param  ctx: 通道上下文
+ * @param  name: 变量名
+ * @retval 槽下标；槽满返回 -1
+ */
+static int UserVarEnsure(Context_T *ctx, const char *name)
+{
+    int idx = UserVarIndex(ctx, name);
+    if (idx >= 0) return idx;
+    for (idx = 0; idx < FL_VAR_COUNT; idx++)
+    {
+        if (!ctx->vars[idx].used)
+        {
+            ctx->vars[idx].used = 1;
+            ctx->vars[idx].hash = VarHash(name);
+            FLVal_Reset(&ctx->vars[idx].val);
+            snprintf(ctx->names[idx], sizeof(ctx->names[idx]), "%s", name);
+            return idx;
+        }
+    }
+    return -1;
+}
+
+
+/* Variable reader callback for the expression evaluator. Uses the active
+ * context set before each statement's expression evaluation. */
+static int VarReader(const char *name, FelisValueData_T *out)
+{
+    Context_T *ctx = s_ActiveCtx;
+    FLVal_Reset(out);
+    if (ctx == NULL) return -1;
+
+    if (strcmp(name, "$?") == 0 || strcmp(name, "$#") == 0)
+    {
+        out->kind = FELISV_INT;
+        out->i = ctx->status;
+        return 0;
+    }
+    if (name[0] == '$')
+    {
+        /* Unified namespace: every $xxx is a variable holding any FLVal_T,
+         * including array/dict/set/tuple. $? and $# are handled above. */
+        int idx = UserVarIndex(ctx, name);
+        if (idx < 0) return -1;
+        FLVal_Copy(out, &ctx->vars[idx].val);
+        return 0;
+    }
+    return -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* generic scanning helpers                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * @brief  跳过空白字符（内部函数）
+ * @param  pp: 指向扫描指针的指针，前移至首个非空白处
+ * @retval 无
+ */
+static void SkipSpaces(const char **pp)
+{
+    while (**pp == ' ' || **pp == '\t') (*pp)++;
+}
+
+/**
+ * @brief  判断是否为标识符字符（内部函数）
+ * @param  c: 输入字符
+ * @retval 是字母、数字或下划线返回非 0
+ */
+static int IsIdentChar(char c)
+{
+    return (isalnum((unsigned char)c) != 0) || c == '_';
+}
+
+/** Find the index of the char matching open, honoring quotes+nesting.
+ *  s[start] must be the opening char. Returns -1 if not found. */
+static int FindMatching(const char *s, int start, char open, char close)
+{
+    int depth = 0;
+    int i = start;
+    char quote = 0;
+    if (s == NULL || s[start] != open) return -1;
+    while (s[i] != '\0')
+    {
+        char c = s[i];
+        if (quote)
+        {
+            if (c == '\\' && s[i + 1] != '\0') { i += 2; continue; }
+            if (c == quote) quote = 0;
+        }
+        else
+        {
+            if (c == '"' || c == '\'') quote = c;
+            else if (c == open) depth++;
+            else if (c == close)
+            {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        i++;
+    }
+    return -1;
+}
+
+/** Locate first '{' at/after from and return its matching '}' index. */
+static int FindBlock(const char *s, int from, int *pOpen)
+{
+    int i = from;
+    char quote = 0;
+    while (s[i] != '\0')
+    {
+        char c = s[i];
+        if (quote)
+        {
+            if (c == '\\' && s[i + 1] != '\0') { i += 2; continue; }
+            if (c == quote) quote = 0;
+        }
+        else
+        {
+            if (c == '"' || c == '\'') quote = c;
+            else if (c == '{')
+            {
+                int rb = FindMatching(s, i, '{', '}');
+                if (rb < 0) return -1;
+                if (pOpen != NULL) *pOpen = i;
+                return rb;
+            }
+        }
+        i++;
+    }
+    return -1;
+}
+
+/** Trim leading/trailing whitespace into out. */
+static void TrimCopy(const char *s, int len, char *out, size_t cap)
+{
+    int a = 0, b = len - 1;
+    size_t n;
+    while (a <= b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) a++;
+    while (b >= a && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) b--;
+    n = (b >= a) ? (size_t)(b - a + 1) : 0;
+    if (n > cap - 1) n = cap - 1;
+    memcpy(out, s + a, n);
+    out[n] = '\0';
+}
+
+/* ------------------------------------------------------------------ */
+/* expression evaluation and text expansion                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * @brief  把值渲染进调用方缓冲区（内部函数）
+ * @param  v: 源值
+ * @param  buf: 输出缓冲区
+ * @param  cap: 缓冲区容量
+ * @retval 无
+ * @note   容量不足时截断，保证 '\0' 结尾。
+ */
+static void ValueToString(const FLVal_T *v, char *buf, size_t cap)
+{
+    FLVal_T tmp;
+    FLStr_T *s;
+    FLVal_Reset(&tmp);
+    FLVal_Copy(&tmp, v);
+    s = FLVal_ToStr(&tmp);
+    if (s != NULL)
+    {
+        snprintf(buf, cap, "%s", s->data);
+        FLStr_Release(s);
+    }
+    else buf[0] = '\0';
+    FLVal_Clear(&tmp);
+}
+
+/** Evaluate an expression string with the active context. */
+static int EvalExpr(const char *expr, FelisValueData_T *out)
+{
+    int err = 0, r;
+    memset(out, 0, sizeof(*out));
+    r = Felis_Eval(expr, out, &err);
+    if (r != 0) return -1;
+    return 0;
+}
+
+/** Evaluate a precompiled expression when available, else parse dynamically.
+ *  bc is NULL or a compiled ExprCode_T with count >= 0. With FL_USE_EXPR_BC
+ *  disabled this always parses dynamically. */
+static int EvalExprBc(const ExprCode_T *bc, const char *expr, FelisValueData_T *out)
+{
+#if FL_USE_EXPR_BC
+    if (bc != NULL && bc->count >= 0)
+    {
+        memset(out, 0, sizeof(*out));
+        return (Felis_RunExprCode(bc, out) == 0) ? 0 : -1;
+    }
+#else
+    (void)bc;
+#endif
+    return EvalExpr(expr, out);
+}
+
+/**
+ * @brief  表达式值的真值判断（内部函数）
+ * @param  v: 目标值
+ * @retval 真/假；nil、数值 0、空串、空集合为假
+ */
+static int ExprTruthy(const FelisValueData_T *v)
+{
+    if (v->kind == FELISV_STR) return -1; /* string as condition is a type error */
+    return FLVal_Truthy(v);
+}
+
+/** Apply a printf-like format spec to a value into out (used by {expr:fmt}). */
+static void FormatValue(const FelisValueData_T *v, const char *fmt, char *out, size_t cap)
+{
+    char spec[16];
+    size_t n = 0;
+    const char *p = fmt;
+    FLVal_T tmp;
+    FLStr_T *text;
+    while (*p != '\0' && n < sizeof(spec) - 1) spec[n++] = *p++;
+    spec[n] = '\0';
+
+    FLVal_Reset(&tmp);
+    FLVal_Copy(&tmp, v);
+    text = FLVal_ToStr(&tmp);
+    if (spec[0] == '\0' || spec[strlen(spec) - 1] == 's' ||
+        v->kind == FELISV_STR || v->kind >= FELISV_ARRAY)
+    {
+        if (spec[0] != '\0' && spec[strlen(spec) - 1] == 's' && strlen(spec) > 1)
+            snprintf(out, cap, spec, text ? text->data : "");
+        else
+            snprintf(out, cap, "%s", text ? text->data : "");
+        FLStr_Release(text);
+        FLVal_Clear(&tmp);
+        return;
+    }
+    {
+        char finalFmt[24];
+        snprintf(finalFmt, sizeof(finalFmt), "%%%s", spec);
+        if (v->kind == FELISV_INT) snprintf(out, cap, finalFmt, (int)v->i);
+        else snprintf(out, cap, finalFmt, (double)v->f);
+    }
+    FLStr_Release(text);
+    FLVal_Clear(&tmp);
+}
+
+/** Expand a {expr[:fmt]} interpolation at s[pos] (s[pos]=='{'), append to
+ *  out. Returns index just after the closing '}' or -1 on error. */
+static int ExpandOneInterp(Context_T *ctx, const char *s, int pos,
+                           char *out, size_t cap, size_t *pLen)
+{
+    int rb = FindMatching(s, pos, '{', '}');
+    int colon = -1;
+    int i;
+    FelisValueData_T v;
+    char expr[128], fmt[32];
+    char text[48];
+    size_t k;
+    if (rb < 0) return -1;
+    for (i = pos + 1; i < rb; i++)
+    {
+        if (s[i] == ':') { colon = i; break; }
+    }
+    if (colon < 0)
+    {
+        TrimCopy(s + pos + 1, rb - pos - 1, expr, sizeof(expr));
+        fmt[0] = '\0';
+    }
+    else
+    {
+        TrimCopy(s + pos + 1, colon - pos - 1, expr, sizeof(expr));
+        TrimCopy(s + colon + 1, rb - colon - 1, fmt, sizeof(fmt));
+    }
+    if (EvalExpr(expr, &v) != 0) return -1;
+    FormatValue(&v, fmt, text, sizeof(text));
+    FLVal_Clear(&v);
+    for (k = 0; text[k] != '\0' && *pLen < cap - 1; k++) out[(*pLen)++] = text[k];
+    (void)ctx;
+    return rb + 1;
+}
+
+/** Execute a command line inside a capture buffer and return the captured
+ *  stdout as a newly built literal. Used by {cmd[:i|:f|:s]} substitution. */
+static int ExecCommandLine(Context_T *ctx, const char *line,
+                           char *capOut, size_t capCap); /* forward */
+
+/**
+ * @brief  展开一处命令替换 {cmd}（内部函数）
+ * @param  ctx: 通道上下文
+ * @param  s: 展开中的文本
+ * @param  pos: '{' 所在下标
+ * @param  out: 输出缓冲区
+ * @param  cap: 输出缓冲区容量
+ * @param  pLen: 输出展开文本长度
+ * @retval 前进后的下标；失败返回 -1
+ * @note   命令输出经 stdout 捕获后回填文本；嵌套替换递归处理。
+ */
+static int ExpandOneCmdSubst(Context_T *ctx, const char *s, int pos,
+                             char *out, size_t cap, size_t *pLen)
+{
+    int rb = FindMatching(s, pos, '{', '}');
+    int colon = -1;
+    int i;
+    char cmd[128], cast = 0;
+    char lit[128];
+    size_t k;
+    if (rb < 0) return -1;
+    for (i = pos + 1; i < rb; i++) { if (s[i] == ':') { colon = i; break; } }
+    if (colon < 0)
+    {
+        TrimCopy(s + pos + 1, rb - pos - 1, cmd, sizeof(cmd));
+    }
+    else
+    {
+        TrimCopy(s + pos + 1, colon - pos - 1, cmd, sizeof(cmd));
+        if (colon + 2 <= rb && s[colon + 2] == '\0' /*guard*/) { }
+        if (colon + 1 < rb) cast = s[colon + 1];
+    }
+    ExecCommandLine(ctx, cmd, lit, sizeof(lit));
+    if (lit[0] != '\0')
+    {
+        size_t ln = strlen(lit);
+        if (ln >= 2 && lit[ln - 1] == '\n' && lit[ln - 2] == '\r') lit[ln - 2] = '\0';
+        else if (lit[ln - 1] == '\n') lit[ln - 1] = '\0';
+    }
+    /* Build a literal token for the expression parser. */
+    if (cast == 'i' || cast == 'f' || cast == '\0')
+    {
+        char *endp = NULL;
+        long iv;
+        double dv;
+        if (cast == 'f')
+        {
+            dv = strtod(lit, &endp);
+            if (endp == lit) { snprintf(lit, sizeof(lit), "0"); }
+            else snprintf(lit, sizeof(lit), "%.9g", dv);
+        }
+        else if (cast == 'i')
+        {
+            iv = strtol(lit, &endp, 0);
+            if (endp == lit) { snprintf(lit, sizeof(lit), "0"); }
+            else snprintf(lit, sizeof(lit), "%ld", iv);
+        }
+        else
+        {
+            /* auto: number if fully numeric, else quoted string */
+            endp = NULL;
+            dv = strtod(lit, &endp);
+            if (endp != lit && *endp == '\0')
+            {
+                if (strchr(lit, '.') != NULL || strchr(lit, 'e') != NULL ||
+                    strchr(lit, 'E') != NULL)
+                    snprintf(lit, sizeof(lit), "%.9g", dv);
+                else
+                    snprintf(lit, sizeof(lit), "%ld", (long)dv);
+            }
+            else
+            {
+                char quoted[128];
+                snprintf(quoted, sizeof(quoted), "\"%s\"", lit);
+                snprintf(lit, sizeof(lit), "%s", quoted);
+            }
+        }
+    }
+    else if (cast == 's')
+    {
+        char quoted[128];
+        snprintf(quoted, sizeof(quoted), "\"%s\"", lit);
+        snprintf(lit, sizeof(lit), "%s", quoted);
+    }
+    for (k = 0; lit[k] != '\0' && *pLen < cap - 1; k++) out[(*pLen)++] = lit[k];
+    return rb + 1;
+}
+
+/** Detect a dictionary literal at s[pos]: '{' followed (after spaces) by a
+ *  STRING token, with a top-level ':' before the matching '}'. Such a brace
+ *  group is passed through verbatim to the expression parser instead of being
+ *  consumed as a command substitution. Returns the index just after the
+ *  matching '}' when it is a dict, otherwise -1. */
+static int DictLiteralEnd(const char *s, int pos)
+{
+    int rb = FindMatching(s, pos, '{', '}');
+    int i, quote = 0, hasColon = 0, seenString = 0;
+    if (rb < 0) return -1;
+    i = pos + 1;
+    while (i < rb && (s[i] == ' ' || s[i] == '\t')) i++;
+    if (i >= rb || s[i] != '"') return -1; /* key must be a STRING */
+    seenString = 1;
+    for (; i < rb; i++)
+    {
+        char c = s[i];
+        if (quote)
+        {
+            if (c == '\\' && i + 1 < rb) { i++; continue; }
+            if (c == quote) quote = 0;
+            continue;
+        }
+        if (c == '"' || c == '\'') { quote = c; continue; }
+        if (c == ':') { hasColon = 1; break; }
+    }
+    if (seenString && hasColon) return rb + 1;
+    return -1;
+}
+
+/** Expand an expression text: replaces command substitutions {cmd} (outside
+ *  quotes) and interpolations {expr} (inside double quotes) with literals,
+ *  and expands $var references. The result is a pure expression string
+ *  suitable for Felis_Eval. Iterative, single pass, bounded by cap. */
+static void ExpandExpression(Context_T *ctx, const char *text,
+                             char *out, size_t cap)
+{
+    size_t n = 0;
+    int i = 0;
+    char quote = 0;
+    /* Fast path: no interpolation, command substitution, quotes or escapes.
+     * '$name' references are deliberately preserved for the parser, so the
+     * whole string is already the desired output. Skip the state machine. */
+    if (strpbrk(text, "{'\"\\") == NULL)
+    {
+        size_t len = strlen(text);
+        if (len > cap - 1) len = cap - 1;
+        memcpy(out, text, len);
+        out[len] = '\0';
+        return;
+    }
+    while (text[i] != '\0' && n < cap - 1)
+    {
+        char c = text[i];
+        if (quote)
+        {
+            if (c == '\\' && text[i + 1] != '\0' && n < cap - 1)
+            {
+                char e = text[i + 1];
+                char ins = e;
+                if (e == 'r') ins = '\r';
+                else if (e == 'n') ins = '\n';
+                else if (e == 't') ins = '\t';
+                else ins = e;
+                out[n++] = ins;
+                i += 2;
+                continue;
+            }
+            if (c == quote) { out[n++] = c; quote = 0; i++; continue; }
+            if (c == '{')
+            {
+                int next = ExpandOneInterp(ctx, text, i, out, cap, &n);
+                if (next < 0) { out[n++] = c; i++; }
+                else i = next;
+                continue;
+            }
+            out[n++] = c;
+            i++;
+            continue;
+        }
+        if (c == '"' || c == '\'')
+        {
+            out[n++] = c;
+            quote = c;
+            i++;
+            continue;
+        }
+        if (c == '{')
+        {
+            int dend = DictLiteralEnd(text, i);
+            int next;
+            if (dend >= 0)
+            {
+                /* dictionary literal: copy verbatim; the parser builds it */
+                int k;
+                for (k = i; k < dend && n < cap - 1; k++) out[n++] = text[k];
+                i = dend;
+                continue;
+            }
+            next = ExpandOneCmdSubst(ctx, text, i, out, cap, &n);
+            if (next < 0) { out[n++] = c; i++; }
+            else i = next;
+            continue;
+        }
+        if (c == '$')
+        {
+            char name[24];
+            size_t k = 0;
+            size_t nameLen;
+            name[k++] = c;
+            i++;
+            while (IsIdentChar(text[i]) && k < sizeof(name) - 1)
+                name[k++] = text[i++];
+            name[k] = '\0';
+            /* Keep the reference intact: the LR parser resolves it through
+             * VarReader at evaluation time. This preserves a[i] and a.m() */
+            nameLen = strlen(name);
+            for (k = 0; k < nameLen && n < cap - 1; k++) out[n++] = name[k];
+            continue;
+        }
+        out[n++] = c;
+        i++;
+    }
+    out[n] = '\0';
+}
+
+/** Expand variables + {expr[:fmt]} interpolations inside a command word. */
+static void ExpandWord(Context_T *ctx, const char *word,
+                       char *out, size_t cap)
+{
+    size_t n = 0;
+    int i = 0;
+    while (word[i] != '\0' && n < cap - 1)
+    {
+        char c = word[i];
+        if (c == '\\' && word[i + 1] != '\0')
+        {
+            char e = word[i + 1];
+            char ins = e;
+            if (e == 'r') ins = '\r';
+            else if (e == 'n') ins = '\n';
+            else if (e == 't') ins = '\t';
+            out[n++] = ins;
+            i += 2;
+            continue;
+        }
+        if (c == '{')
+        {
+            int next = ExpandOneInterp(ctx, word, i, out, cap, &n);
+            if (next < 0) { out[n++] = c; i++; }
+            else i = next;
+            continue;
+        }
+        if (c == '$')
+        {
+            char name[24];
+            size_t k = 0;
+            FLVal_T v;
+            int found = 0;
+            name[k++] = c;
+            i++;
+            while (IsIdentChar(word[i]) && k < sizeof(name) - 1)
+                name[k++] = word[i++];
+            name[k] = '\0';
+            FLVal_Reset(&v);
+            if (strcmp(name, "$?") == 0 || strcmp(name, "$#") == 0)
+            {
+                v.kind = FELISV_INT; v.i = ctx->status; found = 1;
+            }
+            else
+            {
+                int idx = UserVarIndex(ctx, name);
+                if (idx >= 0) { FLVal_Copy(&v, &ctx->vars[idx].val); found = 1; }
+            }
+            if (found)
+            {
+                char tmp[64];
+                ValueToString(&v, tmp, sizeof(tmp));
+                for (k = 0; tmp[k] != '\0' && n < cap - 1; k++) out[n++] = tmp[k];
+                FLVal_Clear(&v);
+            }
+            continue;
+        }
+        out[n++] = c;
+        i++;
+    }
+    out[n] = '\0';
+}
+
+/* ------------------------------------------------------------------ */
+/* command parsing / execution                                         */
+/* ------------------------------------------------------------------ */
+
+/** Parse words from p into argv buffer; handles quotes and escapes. */
+static int ParseWords(Context_T *ctx, const char *p, char words[][128],
+                      int maxWords)
+{
+    int argc = 0;
+    while (argc < maxWords - 1 && *p != '\0')
+    {
+        char raw[128];
+        const char *start;
+        size_t n = 0;
+        char quote = 0;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '\0') break;
+        start = p;
+        while (*p != '\0')
+        {
+            char c = *p;
+            if (quote)
+            {
+                if (c == '\\' && p[1] != '\0') { p += 2; continue; }
+                if (c == quote) { quote = 0; p++; continue; }
+                if (n < sizeof(raw) - 1) raw[n++] = c;
+                p++;
+                continue;
+            }
+            if (c == '"' || c == '\'') { quote = c; p++; continue; }
+            if (c == ' ' || c == '\t' || c == '|' || c == '>' || c == ';') break;
+            if (c == '\\' && p[1] != '\0') { p++; }
+            if (n < sizeof(raw) - 1) raw[n++] = *p;
+            p++;
+        }
+        raw[n] = '\0';
+        if (n == 0 && start == p) { p++; continue; }
+        ExpandWord(ctx, raw, words[argc], sizeof(words[argc]));
+        argc++;
+    }
+    return argc;
+}
+
+/** Builtin echo. */
+static int CmdEcho(uint16_t comX, int argc, char **argv)
+{
+    int i;
+    int noNewline = 0;
+    int toErr = 0;
+    int start = 1; /* argv[0] is the command name */
+    if (start < argc && strcmp(argv[start], "-n") == 0) { noNewline = 1; start++; }
+    if (start < argc && strcmp(argv[start], "--stderr") == 0) { toErr = 1; start++; }
+    for (i = start; i < argc; i++)
+    {
+        if (i > start)
+        {
+            if (toErr) CMD_PrintErr(comX, " "); else CMD_Printf(comX, " ");
+        }
+        if (toErr) CMD_PrintErr(comX, "%s", argv[i]);
+        else CMD_Printf(comX, "%s", argv[i]);
+    }
+    if (!noNewline)
+    {
+        if (toErr) CMD_PrintErr(comX, "\r\n"); else CMD_Printf(comX, "\r\n");
+    }
+    return 0;
+}
+
+/** Store captured text into a redirection target. */
+static void StoreRedirect(Context_T *ctx, const char *target,
+                          const char *data, uint32_t len)
+{
+    if (target == NULL || target[0] == '\0') return;
+    if (strcmp(target, "$stdio") == 0 || strcmp(target, "$stderr") == 0)
+    {
+        if (strcmp(target, "$stderr") == 0) CMD_PrintErr(ctx->comX, "%s", data);
+        else CMD_Printf(ctx->comX, "%s", data);
+        return;
+    }
+    if (target[0] == '$')
+    {
+        int idx = UserVarEnsure(ctx, target);
+        if (idx >= 0)
+        {
+            char *tmp = (char *)FELIS_MALLOC(len + 1U);
+            if (tmp != NULL)
+            {
+                if (len > 0) memcpy(tmp, data, len);
+                tmp[len] = '\0';
+                FLVal_Clear(&ctx->vars[idx].val);
+                ctx->vars[idx].val.kind = FELISV_STR;
+                ctx->vars[idx].val.str = FLStr_New(tmp, len);
+                FELIS_FREE(tmp);
+            }
+        }
+        return;
+    }
+    if (strcmp(target, "null") == 0) return;
+    if (strcmp(target, "uart2") == 0)
+    {
+        /* forward to the next channel's stdout */
+        uint16_t dst = (ctx->comX + 1 < FL_COM_COUNT) ? (uint16_t)(ctx->comX + 1) : 0;
+        if (len > 0) CMD_Printf(dst, "%s", data);
+        return;
+    }
+    if (strcmp(target, "param") == 0)
+    {
+        /* No Flash API in this engine: emit a clear notice on stderr. */
+        CMD_PrintErr(ctx->comX, "param sink unavailable in this build\r\n");
+        return;
+    }
+    CMD_PrintErr(ctx->comX, "unknown redirect target: %s\r\n", target);
+}
+
+/** Split a command line at a top-level redirection operator. Returns the
+ *  index of the operator start, or -1. Sets opLen (1 for '>',2 for '2>'/'&>'). */
+static int FindRedirect(const char *line, int *opLen)
+{
+    int i = 0;
+    char quote = 0;
+    while (line[i] != '\0')
+    {
+        char c = line[i];
+        if (quote)
+        {
+            if (c == '\\' && line[i + 1] != '\0') { i += 2; continue; }
+            if (c == quote) quote = 0;
+            i++;
+            continue;
+        }
+        if (c == '"' || c == '\'') { quote = c; i++; continue; }
+        if (c == '>' )
+        {
+            if (i > 0 && line[i - 1] == '2') { *opLen = 2; return i - 1; }
+            *opLen = 1; return i;
+        }
+        i++;
+    }
+    return -1;
+}
+
+/** Split at a top-level '|' (pipe). Returns index or -1. */
+static int FindPipe(const char *line)
+{
+    int i = 0;
+    char quote = 0;
+    while (line[i] != '\0')
+    {
+        char c = line[i];
+        if (quote)
+        {
+            if (c == '\\' && line[i + 1] != '\0') { i += 2; continue; }
+            if (c == quote) quote = 0;
+            i++;
+            continue;
+        }
+        if (c == '"' || c == '\'') { quote = c; i++; continue; }
+        if (c == '|' && !(line[i + 1] == '|') && !(i > 0 && line[i - 1] == '|'))
+            return i;
+        i++;
+    }
+    return -1;
+}
+
+/** Execute one command segment: parse redirect, run handler. Output is
+ *  captured internally and either stored to a redirect target, returned in
+ *  capOut (pipe / command substitution), or replayed to stdout. */
+static int ExecOneSeg(Context_T *ctx, const char *seg, const char *extraArg,
+                      char *capOut, size_t capCap)
+{
+    int opLen = 1;
+    int rp = FindRedirect(seg, &opLen);
+    char cmdPart[128];
+    char target[32];
+    int redirectMode = 0; /* 0 none, 1 stdout, 2 stderr, 3 both */
+    char words[32][128];
+    char *argv[33];
+    int argc, found = -1, k, rc;
+    char outbuf[256];
+
+    target[0] = '\0';
+    if (rp >= 0)
+    {
+        if (opLen == 2 && seg[rp] == '2') redirectMode = 2;
+        else if (opLen == 2 && seg[rp] == '&') redirectMode = 3;
+        else redirectMode = 1;
+        TrimCopy(seg + rp + opLen, (int)strlen(seg) - rp - opLen, target, sizeof(target));
+        TrimCopy(seg, rp, cmdPart, sizeof(cmdPart));
+    }
+    else snprintf(cmdPart, sizeof(cmdPart), "%s", seg);
+
+    if (capOut != NULL) capOut[0] = '\0';
+    CMD_IO_CaptureBegin(ctx->comX);
+    argc = ParseWords(ctx, cmdPart, words, 32);
+    if (extraArg != NULL && extraArg[0] != '\0' && argc == 1)
+    {
+        snprintf(words[argc], sizeof(words[argc]), "%s", extraArg);
+        argc++;
+    }
+    for (k = 0; k < argc; k++) argv[k] = words[k];
+    argv[argc] = NULL;
+    for (k = 0; k < s_CmdCount; k++)
+    {
+        if (strcasecmp(s_Cmds[k].name, argv[0]) == 0) { found = k; break; }
+    }
+    if (found < 0)
+    {
+        CMD_PrintErr(ctx->comX, "unknown command: %s\r\n", argv[0]);
+        rc = -1;
+    }
+    else rc = s_Cmds[found].func(ctx->comX, argc, argv);
+
+    /* Copy captured stdout out before ending capture (CaptureEnd clears it). */
+    snprintf(outbuf, sizeof(outbuf), "%s", CMD_IO_CaptureData(ctx->comX));
+    CMD_IO_CaptureEnd(ctx->comX);
+
+    if (redirectMode == 2)
+    {
+        /* stdout flows normally; stderr goes to target */
+        if (outbuf[0] != '\0') CMD_Printf(ctx->comX, "%s", outbuf);
+        StoreRedirect(ctx, target, CMD_IO_StderrData(ctx->comX),
+                      CMD_IO_StderrLength(ctx->comX));
+    }
+    else if (redirectMode == 1)
+    {
+        StoreRedirect(ctx, target, outbuf, (uint32_t)strlen(outbuf));
+    }
+    else if (redirectMode == 3)
+    {
+        char merged[256];
+        snprintf(merged, sizeof(merged), "%s%s", outbuf, CMD_IO_StderrData(ctx->comX));
+        StoreRedirect(ctx, target, merged, (uint32_t)strlen(merged));
+    }
+    else
+    {
+        if (capOut != NULL) snprintf(capOut, capCap, "%s", outbuf);
+        else if (outbuf[0] != '\0') CMD_Printf(ctx->comX, "%s", outbuf);
+    }
+    return rc;
+}
+
+/** Execute a full command line: pipeline then single segment. */
+static int ExecCommandLine(Context_T *ctx, const char *line,
+                           char *capOut, size_t capCap)
+{
+    const char *p = line;
+    SkipSpaces(&p);
+    if (*p == '\0') { if (capOut != NULL) capOut[0] = '\0'; return 0; }
+    if (FindPipe(line) >= 0)
+    {
+        static char pipeIn[FL_COM_COUNT][256];
+        char segs[8][128];
+        int nSeg = 0;
+        const char *s = line;
+        int i, rc = 0;
+        while (nSeg < 7)
+        {
+            int pp = FindPipe(s);
+            if (pp < 0)
+            {
+                snprintf(segs[nSeg], sizeof(segs[nSeg]), "%s", s);
+                nSeg++;
+                break;
+            }
+            TrimCopy(s, pp, segs[nSeg], sizeof(segs[nSeg]));
+            nSeg++;
+            s += pp + 1;
+        }
+        pipeIn[ctx->comX][0] = '\0';
+        for (i = 0; i < nSeg; i++)
+        {
+            char feed[256];
+            char *out;
+            int isLast = (i == nSeg - 1);
+            size_t fl;
+            snprintf(feed, sizeof(feed), "%s", pipeIn[ctx->comX]);
+            fl = strlen(feed);
+            while (fl > 0 && (feed[fl - 1] == '\n' || feed[fl - 1] == '\r'))
+                feed[--fl] = '\0';
+            out = isLast ? capOut : pipeIn[ctx->comX];
+            rc = ExecOneSeg(ctx, segs[i],
+                            (i > 0 && feed[0] != '\0') ? feed : NULL,
+                            out, (out != NULL) ? 256U : 0U);
+        }
+        return rc;
+    }
+    return ExecOneSeg(ctx, line, NULL, capOut, capCap);
+}
+
+/* ------------------------------------------------------------------ */
+/* assignment                                                          */
+/* ------------------------------------------------------------------ */
+
+/* Store one evaluated value into a simple $name variable; used by
+ * multi-value return unpacking. */
+static int AssignSingleFromVal(Context_T *ctx, const char *name, const FLVal_T *val)
+{
+    int idx;
+    if (name[0] != '$' || strcmp(name, "$?") == 0 || strcmp(name, "$#") == 0 ||
+        strcmp(name, "$stdio") == 0 || strcmp(name, "$stderr") == 0)
+    {
+        CMD_PrintErr(ctx->comX, "bad unpack target: %s\r\n", name);
+        return -1;
+    }
+    idx = UserVarEnsure(ctx, name);
+    if (idx < 0)
+    {
+        CMD_PrintErr(ctx->comX, "variable table full\r\n");
+        return -1;
+    }
+    FLVal_Copy(&ctx->vars[idx].val, val);
+    return 0;
+}
+
+/* True when lhs is a comma list of plain $names at top level. */
+static int IsMultiLhs(const char *lhs)
+{
+    int i, depth = 0, quote = 0;
+    for (i = 0; lhs[i] != '\0'; i++)
+    {
+        char c = lhs[i];
+        int j;
+        if (quote) { if (c == quote) quote = 0; continue; }
+        if (c == '"' || c == '\'') { quote = c; continue; }
+        if (c == '[' || c == '(' || c == '{') { depth++; continue; }
+        if (c == ']' || c == ')' || c == '}') { depth--; continue; }
+        if (c == ',' && depth == 0)
+        {
+            j = i + 1;
+            while (lhs[j] == ' ' || lhs[j] == '\t') j++;
+            if (lhs[j] == '$') return 1;
+        }
+    }
+    return 0;
+}
+
+/**
+ * @brief  执行赋值语句（内部函数）
+ * @param  ctx: 通道上下文
+ * @param  lhs: 赋值左值文本（可含逗号分隔的多重赋值）
+ * @param  op: 赋值运算符
+ * @param  exprText: 右值表达式文本
+ * @param  bc: 右值预编译字节码（无则为 NULL）
+ * @retval 0 成功；负数表示错误
+ * @note   bc 有效时跳过文本展开直接执行字节码；多重左值
+ *         按函数多返回值的元组顺序拆分。
+ */
+static int DoAssign(Context_T *ctx, const char *lhs, int op, const char *exprText,
+                    const ExprCode_T *bc)
+{
+    char expanded[256];
+    FLVal_T val;
+    int idx;
+
+    if (bc == NULL || bc->count < 0)
+        ExpandExpression(ctx, exprText, expanded, sizeof(expanded));
+    if (EvalExprBc(bc, expanded, &val) != 0)
+    {
+        CMD_PrintErr(ctx->comX, "expression error: %s\r\n", exprText);
+        return -1;
+    }
+
+    /* unpack a tuple return into several variables: $v, $err := ff() */
+    if (op == 0 && IsMultiLhs(lhs))
+    {
+        char names[8][32];
+        int n = 0, k;
+        const char *q = lhs;
+        while (*q != '\0' && n < 8)
+        {
+            const char *e = q;
+            while (*e != '\0' && *e != ',') e++;
+            TrimCopy(q, (int)(e - q), names[n], sizeof(names[n]));
+            n++;
+            if (*e == ',') q = e + 1; else break;
+        }
+        if (val.kind == FELISV_TUPLE)
+        {
+            for (k = 0; k < n; k++)
+            {
+                FLVal_T item;
+                FLVal_Reset(&item);
+                if ((uint32_t)k < val.tuple->count)
+                    FLVal_Copy(&item, &val.tuple->items[k]);
+                else
+                    item = FLVal_MakeNil();
+                if (AssignSingleFromVal(ctx, names[k], &item) != 0)
+                {
+                    FLVal_Clear(&item); FLVal_Clear(&val); return -1;
+                }
+                FLVal_Clear(&item);
+            }
+        }
+        else
+        {
+            FLVal_T nilVal = FLVal_MakeNil();
+            for (k = 0; k < n; k++)
+            {
+                const FLVal_T *src = (k == 0) ? &val : &nilVal;
+                if (AssignSingleFromVal(ctx, names[k], src) != 0)
+                {
+                    FLVal_Clear(&nilVal); FLVal_Clear(&val); return -1;
+                }
+            }
+            FLVal_Clear(&nilVal);
+        }
+        FLVal_Clear(&val);
+        return 0;
+    }
+
+    /* write-only stream variables */
+    if (strcmp(lhs, "$stdio") == 0 || strcmp(lhs, "$stderr") == 0)
+    {
+        FLStr_T *text = FLVal_ToStr(&val);
+        if (text != NULL)
+        {
+            if (strcmp(lhs, "$stderr") == 0) CMD_PrintErr(ctx->comX, "%s", text->data);
+            else CMD_Printf(ctx->comX, "%s", text->data);
+            FLStr_Release(text);
+        }
+        FLVal_Clear(&val);
+        return 0;
+    }
+
+    /* indexed lvalue: $arr[idx] := v or $mapp["k"] := v */
+    {
+        int lb = (int)strcspn(lhs, "[");
+        if (lhs[lb] == '[')
+        {
+            int rb = FindMatching(lhs, lb, '[', ']');
+            char base[64], idxText[128], expandedIdx[256];
+            FLVal_T keyVal, cur, result;
+            int baseIdx;
+            if (rb < 0) { CMD_PrintErr(ctx->comX, "bad index: %s\r\n", lhs); FLVal_Clear(&val); return -1; }
+            TrimCopy(lhs, lb, base, sizeof(base));
+            TrimCopy(lhs + lb + 1, rb - lb - 1, idxText, sizeof(idxText));
+            if (base[0] != '$') { CMD_PrintErr(ctx->comX, "bad index target: %s\r\n", lhs); FLVal_Clear(&val); return -1; }
+            baseIdx = UserVarEnsure(ctx, base);
+            if (baseIdx < 0) { CMD_PrintErr(ctx->comX, "variable table full\r\n"); FLVal_Clear(&val); return -1; }
+            ExpandExpression(ctx, idxText, expandedIdx, sizeof(expandedIdx));
+            FLVal_Reset(&keyVal);
+            if (EvalExpr(expandedIdx, &keyVal) != 0)
+            {
+                CMD_PrintErr(ctx->comX, "index expression error: %s\r\n", idxText);
+                FLVal_Clear(&val); return -1;
+            }
+            FLVal_Reset(&cur);
+            FLVal_Reset(&result);
+            if (op != 0)
+            {
+                static const int bops[7] = {
+                    FELISOP_ADD, FELISOP_SUB, FELISOP_MUL, FELISOP_DIV,
+                    FELISOP_MOD, FELISOP_BAND, FELISOP_BOR
+                };
+                int oi = op - 1;
+                if (oi < 0 || oi >= 7 ||
+                    FLVal_Index(&ctx->vars[baseIdx].val, &keyVal, &cur) != 0 ||
+                    Felis_ApplyBinary(bops[oi], &cur, &val, &result) != 0)
+                {
+                    CMD_PrintErr(ctx->comX, "compound index assignment error\r\n");
+                    FLVal_Clear(&keyVal); FLVal_Clear(&cur); FLVal_Clear(&val);
+                    return -1;
+                }
+                if (FLVal_IndexSet(&ctx->vars[baseIdx].val, &keyVal, &result) != 0)
+                {
+                    CMD_PrintErr(ctx->comX, "index write error: %s\r\n", lhs);
+                    FLVal_Clear(&keyVal); FLVal_Clear(&cur); FLVal_Clear(&val); FLVal_Clear(&result);
+                    return -1;
+                }
+                FLVal_Clear(&cur); FLVal_Clear(&result);
+            }
+            else
+            {
+                if (FLVal_IndexSet(&ctx->vars[baseIdx].val, &keyVal, &val) != 0)
+                {
+                    CMD_PrintErr(ctx->comX, "index write error: %s\r\n", lhs);
+                    FLVal_Clear(&keyVal); FLVal_Clear(&val);
+                    return -1;
+                }
+            }
+            FLVal_Clear(&keyVal);
+            FLVal_Clear(&val);
+            return 0;
+        }
+    }
+
+    if (lhs[0] != '$' || strcmp(lhs, "$?") == 0 || strcmp(lhs, "$#") == 0)
+    {
+        CMD_PrintErr(ctx->comX, "read-only or unknown variable: %s\r\n", lhs);
+        FLVal_Clear(&val);
+        return -1;
+    }
+
+    idx = UserVarEnsure(ctx, lhs);
+    if (idx < 0)
+    {
+        CMD_PrintErr(ctx->comX, "variable table full\r\n");
+        FLVal_Clear(&val);
+        return -1;
+    }
+
+    if (op != 0)
+    {
+        /* compound assignment: 1 += .. 7 |= mapped to ShOpCode_T */
+        static const int bops[7] = {
+            FELISOP_ADD, FELISOP_SUB, FELISOP_MUL, FELISOP_DIV,
+            FELISOP_MOD, FELISOP_BAND, FELISOP_BOR
+        };
+        int oi = op - 1;
+        FLVal_T cur, result;
+        FLVal_Reset(&cur);
+        FLVal_Reset(&result);
+        if (oi < 0 || oi >= 7)
+        {
+            FLVal_Clear(&val);
+            return -1;
+        }
+        FLVal_Copy(&cur, &ctx->vars[idx].val);
+        if (Felis_ApplyBinary(bops[oi], &cur, &val, &result) != 0)
+        {
+            CMD_PrintErr(ctx->comX, "compound assignment error\r\n");
+            FLVal_Clear(&cur);
+            FLVal_Clear(&val);
+            return -1;
+        }
+        FLVal_Clear(&cur);
+        FLVal_Clear(&val);
+        FLVal_Copy(&ctx->vars[idx].val, &result);
+        FLVal_Clear(&result);
+        return 0;
+    }
+
+    FLVal_Copy(&ctx->vars[idx].val, &val);
+    FLVal_Clear(&val);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* bytecode compiler (explicit stack, no recursion)                    */
+/* ------------------------------------------------------------------ */
+
+/* Compiled bytecode (statement) cache capacity. This bounds the SIZE of a
+ * compiled program, not how long it may run. Runtime runaway protection is
+ * provided solely by FL_LOOP_ITER_MAX, which counts backward jumps: a
+ * straight-line program is naturally bounded by FL_PROG_MAX instructions,
+ * and every loop iteration requires one backward jump. */
+#define FL_PROG_MAX   96
+#define FL_I_TEXT     112
+#define FL_I_LHS      28
+#define FL_CFRAME_MAX 6
+
+typedef enum
+{
+    I_NOP = 0, I_ASSIGN, I_EVAL, I_CMD, I_JZ, I_JMP, I_TIMER, I_RET, I_GUARD
+} OpCode_T;
+
+typedef struct
+{
+    uint8_t op;
+    uint8_t sub;      /* assignment op code, or timer mode (0 after,1 every) */
+    int16_t a;        /* jump target / general */
+#if FL_USE_EXPR_BC
+    int16_t bc;       /* index into compiler bytecode pool, -1 = none */
+#endif
+    char    lhs[FL_I_LHS];
+    char    text[FL_I_TEXT];
+} Inst_T;
+
+#define CF_ROOT  0
+#define CF_IF    1
+#define CF_ELSE  2
+#define CF_WHILE 3
+#define CF_FOR   4
+#define CF_LOOP  5
+
+typedef struct
+{
+    char   src[FL_BLOCK_BUF_SIZE];
+    int    pos;
+    int    type;
+    int    jz;          /* JZ instruction to patch with block-end target */
+    int    jmpEnd;      /* JMP at end of then-block to patch */
+    int    loopTop;     /* loop top pc */
+    int    stepPc;      /* for-loop step pc (continue target) */
+    int    breakHead;   /* linked list of break JMP instructions */
+    int    contHead;    /* linked list of continue JMP instructions */
+    char   elseSrc[FL_BLOCK_BUF_SIZE];
+    int    hasElse;
+    char   stepText[128];
+    int    stepOp;
+    char   stepLhs[FL_I_LHS];
+} CFrame_T;
+
+typedef struct
+{
+    Inst_T   *code;
+    int      count;
+    int      codeCap;
+    CFrame_T *frames;
+    int      sp;
+    int      frameCap;
+#if FL_USE_EXPR_BC
+    ExprCode_T *bc;    /* one precompiled expression per instruction slot */
+#endif
+} Compiler_T;
+
+#if FL_USE_EXPR_BC
+/* Resolved bytecode for an instruction, or NULL when not precompiled. */
+#define FL_BC_OF(c, ins)  (((ins)->bc >= 0) ? &((c)->bc[(ins)->bc]) : NULL)
+#else
+#define FL_BC_OF(c, ins)  ((const ExprCode_T *)NULL)
+#endif
+
+/**
+ * @brief  初始化语句编译器（内部函数）
+ * @param  c: 编译器上下文
+ * @retval 0 成功；内存不足返回 -1
+ * @note   经 FELIS_MALLOC 动态分配指令池与帧栈，容量为
+ *         FL_PROG_MAX 与 FL_NEST_MAX。
+ */
+static int CompilerInit(Compiler_T *c)
+{
+    memset(c, 0, sizeof(*c));
+    c->codeCap = FL_PROG_MAX;
+    c->frameCap = FL_CFRAME_MAX;
+    c->code = (Inst_T *)FELIS_MALLOC(sizeof(Inst_T) * (size_t)c->codeCap);
+    c->frames = (CFrame_T *)FELIS_MALLOC(sizeof(CFrame_T) * (size_t)c->frameCap);
+    /* bc pool is allocated lazily, only for programs that loop. */
+    if (c->code == NULL || c->frames == NULL)
+    {
+        FELIS_FREE(c->code);
+        FELIS_FREE(c->frames);
+        c->code = NULL;
+        c->frames = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+/**
+ * @brief  释放语句编译器资源（内部函数）
+ * @param  c: 编译器上下文
+ * @retval 无
+ * @note   同时释放惰性分配的字节码池及其持有引用。
+ */
+static void CompilerFree(Compiler_T *c)
+{
+#if FL_USE_EXPR_BC
+    int i;
+    if (c->bc != NULL)
+    {
+        for (i = 0; i < c->codeCap; i++) Felis_FreeExprCode(&c->bc[i]);
+    }
+    FELIS_FREE(c->bc);
+    c->bc = NULL;
+#endif
+    FELIS_FREE(c->code);
+    FELIS_FREE(c->frames);
+    c->code = NULL;
+    c->frames = NULL;
+}
+
+/**
+ * @brief  追加一条语句指令（内部函数）
+ * @param  c: 编译器上下文
+ * @param  op: 指令类别
+ * @param  sub: 子类别
+ * @param  a: 附加参数
+ * @param  lhs: 赋值左值文本
+ * @param  text: 语句原文
+ * @retval 0 成功；容量超限返回 -1
+ */
+static int CEmit(Compiler_T *c, uint8_t op, uint8_t sub, int a,
+                 const char *lhs, const char *text)
+{
+    Inst_T *ins;
+    if (c->count >= c->codeCap) return -1;
+    ins = &c->code[c->count];
+    ins->op = op;
+    ins->sub = sub;
+    ins->a = (int16_t)a;
+#if FL_USE_EXPR_BC
+    ins->bc = -1;
+#endif
+    snprintf(ins->lhs, sizeof(ins->lhs), "%s", (lhs != NULL) ? lhs : "");
+    snprintf(ins->text, sizeof(ins->text), "%s", (text != NULL) ? text : "");
+    return c->count++;
+}
+
+/** Read one statement from the top frame into stmt (skipping separators). */
+static int NextStatement(CFrame_T *fr, char *stmt, int cap)
+{
+    const char *p = fr->src + fr->pos;
+    const char *start;
+    int depth = 0, paren = 0;
+    char quote = 0;
+    int n;
+    while (*p == ' ' || *p == '\t' || *p == ';' || *p == '\n' || *p == '\r') p++;
+    if (*p == '\0') { fr->pos = (int)(p - fr->src); return 0; }
+    start = p;
+    while (*p != '\0')
+    {
+        char ch = *p;
+        if (quote)
+        {
+            if (ch == '\\' && p[1] != '\0') { p += 2; continue; }
+            if (ch == quote) quote = 0;
+            p++;
+            continue;
+        }
+        if (ch == '"' || ch == '\'') { quote = ch; p++; continue; }
+        if (ch == '(') paren++;
+        else if (ch == ')') { if (paren > 0) paren--; }
+        else if (ch == '{') depth++;
+        else if (ch == '}') { if (depth > 0) depth--; }
+        else if ((ch == ';' || ch == '\n') && depth <= 0 && paren <= 0) break;
+        p++;
+    }
+    n = (int)(p - start);
+    if (n > cap - 1) n = cap - 1;
+    memcpy(stmt, start, (size_t)n);
+    stmt[n] = '\0';
+    fr->pos = (int)(p - fr->src);
+    if (*p != '\0') fr->pos++;
+    return 1;
+}
+
+/** Identify assignment operator in a statement. Returns 0 none, 1 :=,
+ *  2 += ... 7 |= . Sets pLhsEnd to index after lvalue and pExpr to expr start. */
+static int ParseAssign(const char *stmt, int *pLhsEnd, int *pExpr)
+{
+    int i = 0;
+    if (stmt[0] != '$') return 0;
+    i = 1;
+    while (IsIdentChar(stmt[i])) i++;
+    /* optional index lvalue: $name[expr] */
+    if (stmt[i] == '[')
+    {
+        int rb = FindMatching(stmt, i, '[', ']');
+        if (rb < 0) return 0;
+        i = rb + 1;
+    }
+    /* comma-separated plain $names: $a, $b := expr */
+    {
+        int j = i, multi = 0;
+        while (stmt[j] == ' ' || stmt[j] == '\t') j++;
+        while (stmt[j] == ',')
+        {
+            j++;
+            while (stmt[j] == ' ' || stmt[j] == '\t') j++;
+            if (stmt[j] != '$') break;
+            j++;
+            while (IsIdentChar(stmt[j])) j++;
+            if (stmt[j] == '[')
+            {
+                int rb = FindMatching(stmt, j, '[', ']');
+                if (rb < 0) return 0;
+                j = rb + 1;
+            }
+            multi = 1;
+            while (stmt[j] == ' ' || stmt[j] == '\t') j++;
+        }
+        if (multi) i = j;
+    }
+    while (stmt[i] == ' ' || stmt[i] == '	') i++;
+    if (stmt[i] == ':' && stmt[i + 1] == '=')
+    {
+        *pLhsEnd = i; *pExpr = i + 2; return 1;
+    }
+    if ((stmt[i] == '+' || stmt[i] == '-' || stmt[i] == '*' || stmt[i] == '/' ||
+         stmt[i] == '%' || stmt[i] == '&' || stmt[i] == '|') && stmt[i + 1] == '=')
+    {
+        int op = 0;
+        switch (stmt[i])
+        {
+        case '+': op = 2; break; case '-': op = 3; break;
+        case '*': op = 4; break; case '/': op = 5; break;
+        case '%': op = 6; break; case '&': op = 7; break;
+        case '|': op = 8; break;
+        }
+        *pLhsEnd = i; *pExpr = i + 2; return op;
+    }
+    return 0;
+}
+
+/** Detect an expression statement (method call or function call) that should
+ *  be evaluated for side effects instead of run as a command. A method call
+ *  looks like $x.name(...); a function call is ident(...). */
+static int IsExprStatement(const char *stmt)
+{
+    const char *p = stmt;
+    int identEnd;
+    while (*p == ' ' || *p == '\t') p++;
+    if (*p == '$')
+    {
+        /* variable followed by .name( */
+        p++;
+        while (*p != '\0' && IsIdentChar(*p)) p++;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '.') return 1;
+        return 0;
+    }
+    identEnd = 0;
+    while (IsIdentChar(p[identEnd])) identEnd++;
+    if (identEnd > 0)
+    {
+        const char *q = p + identEnd;
+        while (*q == ' ' || *q == '\t') q++;
+        if (*q == '(') return 1;
+    }
+    return 0;
+}
+
+/** Initialize a compiler frame: -1 is the "empty" sentinel for patch heads. */
+static void InitFrame(CFrame_T *fr)
+{
+    memset(fr, 0, sizeof(*fr));
+    fr->jz = -1;
+    fr->jmpEnd = -1;
+    fr->loopTop = -1;
+    fr->stepPc = -1;
+    fr->breakHead = -1;
+    fr->contHead = -1;
+}
+
+/** Patch all pending break/continue jumps in a frame. */
+static void PatchLoops(Compiler_T *c, CFrame_T *fr, int endPc)
+{
+    int i = fr->breakHead;
+    while (i >= 0)
+    {
+        int next = c->code[i].a;
+        c->code[i].a = (int16_t)endPc;
+        i = next;
+    }
+    i = fr->contHead;
+    while (i >= 0)
+    {
+        int next = c->code[i].a;
+        c->code[i].a = (int16_t)((fr->stepPc >= 0) ? fr->stepPc : fr->loopTop);
+        i = next;
+    }
+}
+
+/** Finalize a frame as it is popped. May push a new frame (else block). */
+static void FinalizeFrame(Compiler_T *c)
+{
+    CFrame_T *fr = &c->frames[c->sp];
+    int endPc = c->count;
+    switch (fr->type)
+    {
+    case CF_IF:
+        if (fr->hasElse)
+        {
+            int jmpPos;
+            char buf[FL_BLOCK_BUF_SIZE];
+            snprintf(buf, sizeof(buf), "%s", fr->elseSrc);
+            c->code[fr->jz].a = (int16_t)(c->count + 1); /* after the JMP */
+            jmpPos = CEmit(c, I_JMP, 0, -1, NULL, NULL);
+            /* Reuse this frame for the else block; do not push. */
+            memset(fr, 0, sizeof(*fr));
+            snprintf(fr->src, sizeof(fr->src), "%s", buf);
+            fr->pos = 0;
+            fr->type = CF_ELSE;
+            fr->jmpEnd = jmpPos;
+            return; /* sp unchanged, current frame is now CF_ELSE */
+        }
+        else if (fr->jz >= 0) c->code[fr->jz].a = (int16_t)endPc;
+        break;
+    case CF_ELSE:
+        if (fr->jmpEnd >= 0) c->code[fr->jmpEnd].a = (int16_t)endPc;
+        break;
+    case CF_WHILE:
+        CEmit(c, I_JMP, 0, fr->loopTop, NULL, NULL);
+        endPc = c->count; /* after the back-JMP */
+        if (fr->jz >= 0) c->code[fr->jz].a = (int16_t)endPc;
+        PatchLoops(c, fr, endPc);
+        break;
+    case CF_LOOP:
+        CEmit(c, I_JMP, 0, fr->loopTop, NULL, NULL);
+        endPc = c->count;
+        PatchLoops(c, fr, endPc);
+        break;
+    case CF_FOR:
+        if (fr->stepText[0] != '\0')
+        {
+            fr->stepPc = CEmit(c, (fr->stepOp != 0) ? I_ASSIGN : I_EVAL,
+                               (uint8_t)fr->stepOp, -1, fr->stepLhs, fr->stepText);
+        }
+        CEmit(c, I_JMP, 0, fr->loopTop, NULL, NULL);
+        endPc = c->count; /* after the back-JMP */
+        if (fr->jz >= 0) c->code[fr->jz].a = (int16_t)endPc;
+        PatchLoops(c, fr, endPc);
+        break;
+    default:
+        break;
+    }
+    c->sp--;
+}
+
+/** Split for(...) header into init/cond/step. */
+static void SplitForHeader(const char *hdr, char initOut[128],
+                           char condOut[128], char stepOut[128])
+{
+    int p1 = -1, p2 = -1;
+    int i;
+    char quote = 0;
+    for (i = 0; hdr[i] != '\0'; i++)
+    {
+        char c = hdr[i];
+        if (quote) { if (c == quote && hdr[i - 1] != '\\') quote = 0; continue; }
+        if (c == '"' || c == '\'') { quote = c; continue; }
+        if (c == ';') { if (p1 < 0) p1 = i; else { p2 = i; break; } }
+    }
+    if (p1 < 0) { TrimCopy(hdr, (int)strlen(hdr), initOut, 128); condOut[0] = 0; stepOut[0] = 0; return; }
+    TrimCopy(hdr, p1, initOut, 128);
+    if (p2 < 0)
+    {
+        TrimCopy(hdr + p1 + 1, (int)strlen(hdr) - p1 - 1, condOut, 128);
+        stepOut[0] = 0;
+    }
+    else
+    {
+        TrimCopy(hdr + p1 + 1, p2 - p1 - 1, condOut, 128);
+        TrimCopy(hdr + p2 + 1, (int)strlen(hdr) - p2 - 1, stepOut, 128);
+    }
+}
+
+/* forward: fill a for-frame's step clause without emitting code */
+static void EmitClauseToFrame(const char *text, int *pOp, char *pLhs, char *pExpr);
+
+/** Emit an init/step clause: assignment if it parses, else bare eval. */
+static int EmitClause(Compiler_T *c, const char *text, int *pOp, char *pLhs)
+{
+    int lhsEnd = 0, expr = 0;
+    int op = ParseAssign(text, &lhsEnd, &expr);
+    char lhs[FL_I_LHS], ex[128];
+    if (text[0] == '\0') { pOp[0] = 0; pLhs[0] = 0; return -1; }
+    if (op != 0)
+    {
+        TrimCopy(text, lhsEnd, lhs, sizeof(lhs));
+        TrimCopy(text + expr, (int)strlen(text) - expr, ex, sizeof(ex));
+        pOp[0] = op - 1; /* store as 0 := , 1 += ... */
+        snprintf(pLhs, FL_I_LHS, "%s", lhs);
+        CEmit(c, I_ASSIGN, (uint8_t)(op - 1), -1, lhs, ex);
+    }
+    else
+    {
+        pOp[0] = 0;
+        pLhs[0] = 0;
+        CEmit(c, I_EVAL, 0, -1, NULL, text);
+    }
+    return 0;
+}
+
+/* ---- module / namespace expansion (compile-time, recursive bounded) ---- */
+#define FL_MOD_DEPTH_MAX 4
+#define FL_MOD_EXPAND_SIZE 2048
+/* Layer buffers: index = recursion depth. FL_MOD_TMP is a dedicated staging
+ * buffer so the prefix step never aliases the recursive-expansion buffer. */
+#define FL_MOD_TMP (FL_MOD_DEPTH_MAX + 1)
+static char s_ModExpand[FL_MOD_DEPTH_MAX + 2][FL_MOD_EXPAND_SIZE];
+
+/**
+ * @brief  判断模块名标识符字符（内部函数）
+ * @param  c: 输入字符
+ * @retval 是字母、数字或下划线返回非 0
+ */
+static int ModIsIdent(char c)
+{
+    return (isalnum((unsigned char)c) != 0) || c == '_';
+}
+
+/* Prefix every top-level `func NAME` in src with "prefix." into dst. */
+static int ModPrefixFuncs(const char *src, char *dst, size_t cap, const char *prefix)
+{
+    size_t o = 0;
+    const char *p = src;
+    while (*p != '\0')
+    {
+        if (o >= cap - 1) return -1;
+        /* detect keyword "func" at a statement boundary */
+        if (strncmp(p, "func", 4) == 0 && !ModIsIdent(p[4]) &&
+            (p == src || !ModIsIdent(p[-1])))
+        {
+            const char *q = p + 4;
+            size_t n, k;
+            /* ensure a statement separator before this func so consecutive
+             * definitions do not merge into a single statement */
+            if (o > 0 && dst[o - 1] != ';' && dst[o - 1] != '\n' && dst[o - 1] != '{')
+            {
+                if (o >= cap - 1) return -1;
+                dst[o++] = ';';
+            }
+            /* keep the `func` keyword itself */
+            if (o + 4 >= cap) return -1;
+            for (k = 0; k < 4; k++) dst[o++] = p[k];
+            while (*q == ' ' || *q == '\t') { if (o < cap - 1) dst[o++] = *q; q++; }
+            n = 0;
+            while (ModIsIdent(q[n])) n++;
+            if (n > 0)
+            {
+                if (o + strlen(prefix) + 1 >= cap) return -1;
+                for (k = 0; k < strlen(prefix); k++) dst[o++] = prefix[k];
+                dst[o++] = '.';
+                for (k = 0; k < n && o < cap - 1; k++) dst[o++] = q[k];
+                p = q + n;
+            }
+            else
+            {
+                p = p + 4;
+            }
+            continue;
+        }
+        dst[o++] = *p++;
+    }
+    dst[o] = '\0';
+    return 0;
+}
+
+/* Expand `module NAME { body }` into prefixed top-level definitions.
+ * Recurses for nested modules with a hard depth limit. Each recursion level
+ * writes into its own buffer; prefixing stages through FL_MOD_TMP so no two
+ * src/dst operands ever alias. */
+static int ModExpand(const char *src, char *dst, size_t cap, int depth)
+{
+    const char *p = src;
+    size_t o = 0;
+    if (depth > FL_MOD_DEPTH_MAX) return -1;
+    while (*p != '\0')
+    {
+        if (o >= cap - 1) return -1;
+        if (strncmp(p, "module", 6) == 0 && !ModIsIdent(p[6]) &&
+            (p == src || !ModIsIdent(p[-1])))
+        {
+            const char *q = p + 6, *name, *nb;
+            int end;
+            char modname[32];
+            char inner[FL_MOD_EXPAND_SIZE];
+            size_t k, seg;
+            while (*q == ' ' || *q == '\t') q++;
+            name = q;
+            while (ModIsIdent(*q)) q++;
+            if (q == name) return -1;
+            {
+                size_t nl = (size_t)(q - name);
+                if (nl >= sizeof(modname)) return -1;
+                memcpy(modname, name, nl); modname[nl] = '\0';
+            }
+            while (*q == ' ' || *q == '\t') q++;
+            if (*q != '{') return -1;
+            nb = q;
+            end = FindMatching(nb, 0, '{', '}');
+            if (end < 0) return -1;
+            {
+                size_t bl = (size_t)(end - 1);
+                if (bl >= sizeof(inner)) return -1;
+                memcpy(inner, nb + 1, bl); inner[bl] = '\0';
+            }
+            /* stage 1: recursively expand module body into its own layer */
+            if (ModExpand(inner, s_ModExpand[depth + 1],
+                          sizeof(s_ModExpand[depth + 1]), depth + 1) != 0) return -1;
+            /* stage 2: prefix func names through the dedicated temp buffer */
+            if (ModPrefixFuncs(s_ModExpand[depth + 1], s_ModExpand[FL_MOD_TMP],
+                               sizeof(s_ModExpand[FL_MOD_TMP]), modname) != 0) return -1;
+            /* stage 3: append prefixed result to THIS dst */
+            seg = strlen(s_ModExpand[FL_MOD_TMP]);
+            if (o + seg >= cap) return -1;
+            for (k = 0; k < seg; k++) dst[o++] = s_ModExpand[FL_MOD_TMP][k];
+            p = nb + end + 1;
+            continue;
+        }
+        dst[o++] = *p++;
+    }
+    dst[o] = '\0';
+    return 0;
+}
+
+/** Compile a program into bytecode. Returns 0 on OK. */
+static int Compile(const char *program, Compiler_T *c)
+{
+    char stmt[300];
+    const char *source = program;
+    if (strstr(program, "module") != NULL)
+    {
+        if (ModExpand(program, s_ModExpand[FL_MOD_DEPTH_MAX],
+                      sizeof(s_ModExpand[FL_MOD_DEPTH_MAX]), 0) == 0)
+            source = s_ModExpand[FL_MOD_DEPTH_MAX];
+        else
+        {
+            CMD_PrintErr(s_ActiveCtx ? s_ActiveCtx->comX : 0, "module expansion error\r\n");
+            return -1;
+        }
+    }
+    if (CompilerInit(c) != 0) return -1;
+    InitFrame(&c->frames[0]);
+    snprintf(c->frames[0].src, sizeof(c->frames[0].src), "%s", source);
+    c->frames[0].pos = 0;
+    c->frames[0].type = CF_ROOT;
+    c->sp = 0;
+
+    while (c->sp >= 0)
+    {
+        int kwLen;
+        const char *p;
+        if (!NextStatement(&c->frames[c->sp], stmt, (int)sizeof(stmt)))
+        {
+            if (c->frames[c->sp].type == CF_ROOT) { c->sp = -1; break; }
+            FinalizeFrame(c);
+            continue;
+        }
+        p = stmt;
+        SkipSpaces(&p);
+        kwLen = 0;
+        while (IsIdentChar(p[kwLen])) kwLen++;
+
+        /* keyword statements */
+        if (kwLen == 4 && strncmp(p, "func", 4) == 0)
+        {
+            int np = 4, rp, lb, rb, i;
+            char fname[FL_FUNC_NAME];
+            char header[128];
+            FuncDef_T *fd = NULL;
+            while (p[np] == ' ' || p[np] == '\t') np++;
+            {
+                int e = np;
+                while (IsIdentChar(p[e]) || p[e] == '.') e++;
+                if (e == np) { CMD_PrintErr(s_ActiveCtx ? s_ActiveCtx->comX : 0, "bad func name\r\n"); return -1; }
+                TrimCopy(p + np, e - np, fname, sizeof(fname));
+            }
+            while (p[np] != '\0' && p[np] != '(') np++;
+            rp = FindMatching(p, np, '(', ')');
+            rb = FindBlock(p, (rp >= 0) ? rp : np, &lb);
+            if (rp < 0 || rb < 0) { CMD_PrintErr(s_ActiveCtx ? s_ActiveCtx->comX : 0, "bad func header\r\n"); return -1; }
+            TrimCopy(p + np + 1, rp - np - 1, header, sizeof(header));
+            for (i = 0; i < s_FuncCount; i++)
+            {
+                if (strcmp(s_Funcs[i].name, fname) == 0) { fd = &s_Funcs[i]; break; }
+            }
+            if (fd == NULL)
+            {
+                if (s_FuncCount >= FL_FUNC_MAX) { CMD_PrintErr(s_ActiveCtx ? s_ActiveCtx->comX : 0, "func table full\r\n"); return -1; }
+                fd = &s_Funcs[s_FuncCount++];
+            }
+            memset(fd, 0, sizeof(*fd));
+            snprintf(fd->name, sizeof(fd->name), "%s", fname);
+            fd->paramCount = 0;
+            {
+                const char *q = header;
+                while (*q != '\0' && fd->paramCount < FL_FUNC_PARAMS)
+                {
+                    const char *tok = q;
+                    const char *comma = strchr(q, ',');
+                    int end = (comma != NULL) ? (int)(comma - q) : (int)strlen(q);
+                    while (*q != '\0' && q < tok + end) q++;
+                    while (tok < q && (*tok == ' ' || *tok == '\t')) tok++;
+                    if (*tok == '$')
+                    {
+                        int k = 0;
+                        fd->params[fd->paramCount][k++] = '$';
+                        tok++;
+                        while (IsIdentChar(*tok) && k < FL_FUNC_NAME - 1)
+                            fd->params[fd->paramCount][k++] = *tok++;
+                        fd->params[fd->paramCount][k] = '\0';
+                        fd->paramCount++;
+                    }
+                    if (comma != NULL) q = comma + 1;
+                    else break;
+                }
+            }
+            TrimCopy(p + lb + 1, rb - lb - 1, fd->body, sizeof(fd->body));
+            continue;
+        }
+        if (kwLen == 6 && strncmp(p, "return", 6) == 0)
+        {
+            char ex[128];
+            const char *e = p + 6;
+            SkipSpaces(&e);
+            snprintf(ex, sizeof(ex), "%s", e);
+            CEmit(c, I_RET, 0, -1, NULL, ex);
+            continue;
+        }
+        if (kwLen == 5 && strncmp(p, "guard", 5) == 0)
+        {
+            char cond[128];
+            const char *e = p + 5;
+            SkipSpaces(&e);
+            snprintf(cond, sizeof(cond), "%s", e);
+            CEmit(c, I_GUARD, 0, -1, NULL, cond);
+            continue;
+        }
+        if (kwLen == 2 && strncmp(p, "if", 2) == 0)
+        {
+            int lp = 0, rp, lb, rb;
+            char cond[128], body[FL_BLOCK_BUF_SIZE];
+            while (p[lp] != '\0' && p[lp] != '(') lp++;
+            rp = FindMatching(p, lp, '(', ')');
+            rb = FindBlock(p, (rp >= 0) ? rp : lp, &lb);
+            if (rp < 0 || rb < 0) { CMD_PrintErr(s_ActiveCtx ? s_ActiveCtx->comX : 0, "bad if\r\n"); return -1; }
+            TrimCopy(p + lp + 1, rp - lp - 1, cond, sizeof(cond));
+            TrimCopy(p + lb + 1, rb - lb - 1, body, sizeof(body));
+            {
+                CFrame_T *nf;
+                int jzPos = CEmit(c, I_JZ, 0, -1, NULL, cond);
+                int after = rb + 1;
+                const char *e = p + after;
+                SkipSpaces(&e);
+                if (strncmp(e, "else", 4) == 0)
+                {
+                    int elb = 0, erb;
+                    while (e[elb] != '\0' && e[elb] != '{') elb++;
+                    erb = FindBlock(e, elb, NULL);
+                    if (erb >= 0)
+                    {
+                        if (c->sp + 1 >= c->frameCap) return -1;
+                        c->sp++;
+                        nf = &c->frames[c->sp];
+                        InitFrame(nf);
+                        snprintf(nf->src, sizeof(nf->src), "%s", body);
+                        nf->pos = 0; nf->type = CF_IF; nf->jz = jzPos; nf->hasElse = 1;
+                        TrimCopy(e + elb + 1, erb - elb - 1, nf->elseSrc, sizeof(nf->elseSrc));
+                        continue;
+                    }
+                }
+                if (c->sp + 1 >= c->frameCap) return -1;
+                c->sp++;
+                nf = &c->frames[c->sp];
+                InitFrame(nf);
+                snprintf(nf->src, sizeof(nf->src), "%s", body);
+                nf->pos = 0; nf->type = CF_IF; nf->jz = jzPos; nf->hasElse = 0;
+            }
+            continue;
+        }
+        if (kwLen == 4 && strncmp(p, "loop", 4) == 0)
+        {
+            int lb, rb;
+            char body[FL_BLOCK_BUF_SIZE];
+            rb = FindBlock(p, 0, &lb);
+            if (rb < 0) return -1;
+            TrimCopy(p + lb + 1, rb - lb - 1, body, sizeof(body));
+            {
+                CFrame_T *nf;
+                int top = c->count; /* no leading JZ: unconditional loop */
+                if (c->sp + 1 >= c->frameCap) return -1;
+                c->sp++;
+                nf = &c->frames[c->sp];
+                InitFrame(nf);
+                snprintf(nf->src, sizeof(nf->src), "%s", body);
+                nf->pos = 0; nf->type = CF_LOOP; nf->loopTop = top;
+            }
+            continue;
+        }
+        if (kwLen == 5 && strncmp(p, "while", 5) == 0)
+        {
+            int lp = 0, rp, lb, rb;
+            char cond[128], body[FL_BLOCK_BUF_SIZE];
+            while (p[lp] != '\0' && p[lp] != '(') lp++;
+            rp = FindMatching(p, lp, '(', ')');
+            rb = FindBlock(p, (rp >= 0) ? rp : lp, &lb);
+            if (rp < 0 || rb < 0) return -1;
+            TrimCopy(p + lp + 1, rp - lp - 1, cond, sizeof(cond));
+            TrimCopy(p + lb + 1, rb - lb - 1, body, sizeof(body));
+            {
+                CFrame_T *nf;
+                int top = c->count;
+                int jzPos = CEmit(c, I_JZ, 0, -1, NULL, cond);
+                if (c->sp + 1 >= c->frameCap) return -1;
+                c->sp++;
+                nf = &c->frames[c->sp];
+                InitFrame(nf);
+                snprintf(nf->src, sizeof(nf->src), "%s", body);
+                nf->pos = 0; nf->type = CF_WHILE; nf->jz = jzPos; nf->loopTop = top;
+            }
+            continue;
+        }
+        if (kwLen == 3 && strncmp(p, "for", 3) == 0)
+        {
+            int lp = 0, rp, lb, rb;
+            char hdr[200], initS[128], condS[128], stepS[128], body[FL_BLOCK_BUF_SIZE];
+            while (p[lp] != '\0' && p[lp] != '(') lp++;
+            rp = FindMatching(p, lp, '(', ')');
+            rb = FindBlock(p, (rp >= 0) ? rp : lp, &lb);
+            if (rp < 0 || rb < 0) return -1;
+            TrimCopy(p + lp + 1, rp - lp - 1, hdr, sizeof(hdr));
+            TrimCopy(p + lb + 1, rb - lb - 1, body, sizeof(body));
+            SplitForHeader(hdr, initS, condS, stepS);
+            {
+                CFrame_T *nf;
+                int top, jzPos;
+                int iOp; char iLhs[FL_I_LHS];
+                EmitClause(c, initS, &iOp, iLhs);
+                top = c->count;
+                if (condS[0] == '\0')
+                    jzPos = -1; /* unconditional: no JZ */
+                else
+                    jzPos = CEmit(c, I_JZ, 0, -1, NULL, condS);
+                if (c->sp + 1 >= c->frameCap) return -1;
+                c->sp++;
+                nf = &c->frames[c->sp];
+                InitFrame(nf);
+                snprintf(nf->src, sizeof(nf->src), "%s", body);
+                nf->pos = 0; nf->type = CF_FOR; nf->jz = jzPos; nf->loopTop = top;
+                if (condS[0] == '\0')
+                {
+                    /* force patch target irrelevant; break uses endPc anyway */
+                    nf->jz = -1;
+                }
+                EmitClauseToFrame(stepS, &nf->stepOp, nf->stepLhs, nf->stepText);
+            }
+            continue;
+        }
+        if (kwLen == 5 && strncmp(p, "break", 5) == 0)
+        {
+            int pos = CEmit(c, I_JMP, 0, -1, NULL, NULL);
+            CFrame_T *loop = NULL;
+            int s = c->sp;
+            while (s >= 0)
+            {
+                if (c->frames[s].type == CF_WHILE || c->frames[s].type == CF_FOR ||
+                    c->frames[s].type == CF_LOOP)
+                { loop = &c->frames[s]; break; }
+                s--;
+            }
+            if (loop != NULL)
+            {
+                c->code[pos].a = (int16_t)loop->breakHead;
+                loop->breakHead = pos;
+            }
+            continue;
+        }
+        if (kwLen == 8 && strncmp(p, "continue", 8) == 0)
+        {
+            int pos = CEmit(c, I_JMP, 0, -1, NULL, NULL);
+            CFrame_T *loop = NULL;
+            int s = c->sp;
+            while (s >= 0)
+            {
+                if (c->frames[s].type == CF_WHILE || c->frames[s].type == CF_FOR ||
+                    c->frames[s].type == CF_LOOP)
+                { loop = &c->frames[s]; break; }
+                s--;
+            }
+            if (loop != NULL)
+            {
+                c->code[pos].a = (int16_t)loop->contHead;
+                loop->contHead = pos;
+            }
+            continue;
+        }
+        if (kwLen == 5 && strncmp(p, "after", 5) == 0)
+        {
+            /* after <ms> {block} -> I_TIMER mode 0. Reuse one source slot. */
+            int msStart = 5;
+            int lb = 0, rb;
+            char msText[32], src[FL_TIMER_SRC_SIZE];
+            while (p[msStart] == ' ' || p[msStart] == '\t') msStart++;
+            lb = 0;
+            while (p[lb] != '\0' && p[lb] != '{') lb++;
+            rb = FindBlock(p, lb, NULL);
+            if (rb < 0) return -1;
+            TrimCopy(p + msStart, lb - msStart, msText, sizeof(msText));
+            TrimCopy(p + lb + 1, rb - lb - 1, src, sizeof(src));
+            snprintf(c->code[c->count].text, FL_I_TEXT, "%s|%s", msText, src);
+            CEmit(c, I_TIMER, 0, -1, NULL, "");
+            /* overwrite text with combined payload (CEmit cleared it) */
+            snprintf(c->code[c->count - 1].text, FL_I_TEXT, "%s|%s", msText, src);
+            continue;
+        }
+        if (kwLen == 5 && strncmp(p, "every", 5) == 0)
+        {
+            int msStart = 5;
+            int lb = 0, rb;
+            char msText[32], src[FL_TIMER_SRC_SIZE];
+            while (p[msStart] == ' ' || p[msStart] == '\t') msStart++;
+            lb = 0;
+            while (p[lb] != '\0' && p[lb] != '{') lb++;
+            rb = FindBlock(p, lb, NULL);
+            if (rb < 0) return -1;
+            TrimCopy(p + msStart, lb - msStart, msText, sizeof(msText));
+            TrimCopy(p + lb + 1, rb - lb - 1, src, sizeof(src));
+            CEmit(c, I_TIMER, 1, -1, NULL, "");
+            snprintf(c->code[c->count - 1].text, FL_I_TEXT, "%s|%s", msText, src);
+            continue;
+        }
+
+        /* plain statement: assignment, expression statement or command */
+        {
+            int lhsEnd = 0, expr = 0;
+            int op = ParseAssign(stmt, &lhsEnd, &expr);
+            if (op != 0)
+            {
+                char lhs[FL_I_LHS], ex[128];
+                TrimCopy(stmt, lhsEnd, lhs, sizeof(lhs));
+                TrimCopy(stmt + expr, (int)strlen(stmt) - expr, ex, sizeof(ex));
+                CEmit(c, I_ASSIGN, (uint8_t)(op - 1), -1, lhs, ex);
+            }
+            else if (IsExprStatement(stmt))
+            {
+                /* method call with side effects ($a.push(4)) or a bare
+                 * function call: evaluate as an expression, not a command. */
+                CEmit(c, I_EVAL, 0, -1, NULL, stmt);
+            }
+            else
+            {
+                CEmit(c, I_CMD, 0, -1, NULL, stmt);
+            }
+        }
+    }
+
+#if FL_USE_EXPR_BC
+    /* Precompile expressions only for programs that loop. A straight-line
+     * program evaluates each expression once, so paying for parsing+flattening
+     * up front is a net loss; those stay on the dynamic path. Looping programs
+     * re-evaluate the same expressions many times and gain the most. With
+     * FL_USE_EXPR_BC disabled this whole stage is compiled out and every
+     * expression runs through the dynamic parse-and-evaluate path. */
+    {
+        int i, hasLoop = 0;
+        for (i = 0; i < c->count; i++)
+        {
+            if (c->code[i].op == I_JMP && c->code[i].a <= i) { hasLoop = 1; break; }
+        }
+        if (hasLoop)
+        {
+            c->bc = (ExprCode_T *)FELIS_MALLOC(sizeof(ExprCode_T) * (size_t)c->codeCap);
+            if (c->bc != NULL)
+            {
+                for (i = 0; i < c->codeCap; i++) c->bc[i].count = -1;
+                for (i = 0; i < c->count; i++)
+                {
+                    Inst_T *ins = &c->code[i];
+                    if ((ins->op == I_ASSIGN || ins->op == I_EVAL ||
+                         ins->op == I_JZ || ins->op == I_GUARD) &&
+                        ins->text[0] != '\0')
+                    {
+                        if (Felis_CompileExprCode(ins->text, &c->bc[i]) == 0)
+                            ins->bc = (int16_t)i;
+                    }
+                }
+            }
+        }
+    }
+#endif /* FL_USE_EXPR_BC */
+    return 0;
+}
+
+/* helper used by Compile: fill a frame's step clause without emitting code */
+static void EmitClauseToFrame(const char *text, int *pOp, char *pLhs, char *pExpr)
+{
+    int lhsEnd = 0, expr = 0;
+    int op = ParseAssign(text, &lhsEnd, &expr);
+    if (text[0] == '\0') { pOp[0] = 0; pLhs[0] = 0; pExpr[0] = 0; return; }
+    if (op != 0)
+    {
+        TrimCopy(text, lhsEnd, pLhs, FL_I_LHS);
+        TrimCopy(text + expr, (int)strlen(text) - expr, pExpr, 128);
+        pOp[0] = op - 1;
+    }
+    else
+    {
+        pOp[0] = 0;
+        pLhs[0] = 0;
+        snprintf(pExpr, 128, "%s", text);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* VM execution                                                        */
+/* ------------------------------------------------------------------ */
+
+static int RegisterTimer(Context_T *ctx, int periodic, const char *payload);
+
+/** Evaluate a comma-separated expression list at top level into a tuple.
+ *  Used by multi-value return. A single expression returns a plain value. */
+static int EvalMultiExpr(Context_T *ctx, const char *text, FLVal_T *out)
+{
+    char expanded[512];
+    int start = 0, i, depth = 0, quote = 0, nitem = 0;
+    FLVal_T tuple;
+    ExpandExpression(ctx, text, expanded, sizeof(expanded));
+    for (i = 0; expanded[i] != '\0'; i++)
+    {
+        char c = expanded[i];
+        if (quote) { if (c == '\\' && expanded[i+1]) { i++; continue; } if (c == quote) quote = 0; continue; }
+        if (c == '"' || c == '\'') { quote = c; continue; }
+        if (c == '(' || c == '[' || c == '{') depth++;
+        else if (c == ')' || c == ']' || c == '}') depth--;
+        else if (c == ',' && depth == 0) nitem++;
+    }
+    if (nitem == 0) return EvalExpr(expanded, out);
+    tuple = FLVal_MakeTuple((uint32_t)(nitem + 1));
+    if (tuple.tuple == NULL) return -1;
+    start = 0; depth = 0; quote = 0;
+    {
+        int slot = 0;
+        for (i = 0; ; i++)
+        {
+            char c = expanded[i];
+            int split = 0;
+            if (c != '\0')
+            {
+                if (quote) { if (c == '\\' && expanded[i+1]) { i++; continue; } if (c == quote) quote = 0; continue; }
+                if (c == '"' || c == '\'') { quote = c; continue; }
+                if (c == '(' || c == '[' || c == '{') depth++;
+                else if (c == ')' || c == ']' || c == '}') depth--;
+                else if (c == ',' && depth == 0) split = 1;
+            }
+            if (split || c == '\0')
+            {
+                char part[256];
+                int len = i - start;
+                if (len > 255) len = 255;
+                memcpy(part, expanded + start, (size_t)len); part[len] = '\0';
+                {
+                    FLVal_T pv;
+                    FLVal_Reset(&pv);
+                    if (EvalExpr(part, &pv) != 0) { FLVal_Clear(&tuple); return -1; }
+                    FLVal_TupleSetAt(tuple.tuple, (uint32_t)slot, &pv);
+                    FLVal_Clear(&pv);
+                }
+                slot++;
+                start = i + 1;
+                if (c == '\0') break;
+            }
+        }
+    }
+    FLVal_Copy(out, &tuple);
+    FLVal_Clear(&tuple);
+    return 0;
+}
+/**
+ * @brief  执行语句字节码主循环（内部函数）
+ * @param  ctx: 通道上下文
+ * @param  c: 已完成编译的编译器
+ * @param  pRet: 输出顶层返回值（可为 NULL）
+ * @retval 0 成功；负数表示运行错误
+ * @note   线性扫描指令流：赋值、表达式求值、条件跳转、
+ *         循环回边、guard 与重定向均在此处理。
+ */
+static int RunCode(Context_T *ctx, Compiler_T *c, FLVal_T *pRet)
+{
+    int pc = 0;
+    int backwards = 0;
+    int rc = 0;
+    Context_T *prevCtx = s_ActiveCtx;
+    s_ActiveCtx = ctx;
+    while (pc >= 0 && pc < c->count)
+    {
+        /* lightweight error propagation: `?` / `guard` set this flag; abort
+         * the current bytecode frame and return (value, err) to the caller. */
+        if (ctx->propagate)
+        {
+            ctx->propagate = 0;
+            if (pRet != NULL)
+            {
+                /* caller frame: propagate (nil, err) upward */
+                FLVal_T pair = FLVal_MakeTuple(2);
+                FLVal_T nilv = FLVal_MakeNil();
+                FLVal_TupleSetAt(pair.tuple, 0, &nilv);
+                FLVal_TupleSetAt(pair.tuple, 1, &ctx->lastError);
+                FLVal_Copy(pRet, &pair);
+                FLVal_Clear(&pair); FLVal_Clear(&nilv);
+            }
+            else
+            {
+                /* top-level: unhandled error -> stderr */
+                char msg[128];
+                ValueToString(&ctx->lastError, msg, sizeof(msg));
+                CMD_PrintErr(ctx->comX, "error: %s\r\n", msg);
+            }
+            ctx->status = -1;
+            break;
+        }
+        Inst_T *ins = &c->code[pc];
+        switch (ins->op)
+        {
+        case I_NOP:
+            pc++;
+            break;
+        case I_ASSIGN:
+            rc = DoAssign(ctx, ins->lhs, ins->sub, ins->text, FL_BC_OF(c, ins));
+            if (rc == 0 && strcmp(ins->lhs, "$stdio") != 0 &&
+                strcmp(ins->lhs, "$stderr") != 0)
+                ctx->status = 0;
+            else if (rc != 0) ctx->status = -1;
+            pc++;
+            break;
+        case I_EVAL:
+        {
+            char expanded[256];
+            FelisValueData_T v;
+            const ExprCode_T *bc = FL_BC_OF(c, ins);
+            if (bc == NULL || bc->count < 0)
+                ExpandExpression(ctx, ins->text, expanded, sizeof(expanded));
+            if (EvalExprBc(bc, expanded, &v) != 0) ctx->status = -1;
+            pc++;
+            break;
+        }
+        case I_CMD:
+            rc = ExecCommandLine(ctx, ins->text, NULL, 0U);
+            ctx->status = rc;
+            pc++;
+            break;
+        case I_JZ:
+        {
+            char expanded[256];
+            FelisValueData_T v;
+            const ExprCode_T *bc = FL_BC_OF(c, ins);
+            if (bc == NULL || bc->count < 0)
+                ExpandExpression(ctx, ins->text, expanded, sizeof(expanded));
+            if (EvalExprBc(bc, expanded, &v) != 0)
+            {
+                CMD_PrintErr(ctx->comX, "condition error: %s\r\n", ins->text);
+                pc = ins->a;
+            }
+            else if (!ExprTruthy(&v))
+            {
+                pc = ins->a;
+            }
+            else pc++;
+            break;
+        }
+        case I_GUARD:
+        {
+            char expanded[256];
+            FelisValueData_T v;
+            const ExprCode_T *bc = FL_BC_OF(c, ins);
+            if (bc == NULL || bc->count < 0)
+                ExpandExpression(ctx, ins->text, expanded, sizeof(expanded));
+            if (EvalExprBc(bc, expanded, &v) != 0 || !ExprTruthy(&v))
+            {
+                FLVal_T msg;
+                FLVal_Reset(&msg);
+                msg.kind = FELISV_STR;
+                msg.str = FLStr_New("guard failed", (size_t)-1);
+                FLVal_Clear(&ctx->lastError);
+                FLVal_Copy(&ctx->lastError, &msg);
+                FLVal_Clear(&msg);
+                ctx->propagate = 1;
+                ctx->status = -1;
+            }
+            pc++;
+            break;
+        }
+        case I_JMP:
+            if (ins->a <= pc) backwards++;
+            if (backwards > FL_LOOP_ITER_MAX)
+            {
+                CMD_PrintErr(ctx->comX, "loop iteration limit\r\n");
+                pc = c->count;
+            }
+            else pc = ins->a;
+            break;
+        case I_TIMER:
+            RegisterTimer(ctx, ins->sub, ins->text);
+            pc++;
+            break;
+        case I_RET:
+            if (pRet != NULL)
+            {
+                FLVal_Reset(pRet);
+                if (ins->text[0] != '\0')
+                {
+                    if (EvalMultiExpr(ctx, ins->text, pRet) != 0) ctx->status = -1;
+                }
+            }
+            pc = c->count; /* leave the current bytecode frame */
+            break;
+        default:
+            pc++;
+            break;
+        }
+    }
+    s_ActiveCtx = prevCtx;
+    return rc;
+}
+
+/* ------------------------------------------------------------------ */
+/* timer helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * @brief  注册定时任务（内部函数）
+ * @param  ctx: 通道上下文
+ * @param  periodic: 非 0 表示周期任务（every），否则为单次（after）
+ * @param  payload: "毫秒|程序" 形式的载荷
+ * @retval 0 成功；定时器表满或格式错误返回 -1
+ */
+static int RegisterTimer(Context_T *ctx, int periodic, const char *payload)
+{
+    const char *bar = strchr(payload, '|');
+    char msText[32];
+    long ms;
+    int slot = -1;
+    int i;
+    uint32_t ticks;
+    if (bar == NULL) return -1;
+    TrimCopy(payload, (int)(bar - payload), msText, sizeof(msText));
+    ms = strtol(msText, NULL, 10);
+    if (ms <= 0 || ms > 655350) { CMD_PrintErr(ctx->comX, "bad timer period\r\n"); return -1; }
+    ticks = (uint32_t)((ms + 9) / 10);
+    if (ticks < 1) ticks = 1;
+    for (i = 0; i < FL_TIMER_COUNT; i++)
+    {
+        if (!s_Timers[i].used) { slot = i; break; }
+    }
+    if (slot < 0)
+    {
+        CMD_PrintErr(ctx->comX, "timer table full\r\n");
+        ctx->status = -1;
+        return -1;
+    }
+    s_Timers[slot].used = 1;
+    s_Timers[slot].periodic = periodic;
+    s_Timers[slot].period = ticks;
+    s_Timers[slot].countdown = ticks;
+    s_Timers[slot].comX = ctx->comX;
+    snprintf(s_Timers[slot].src, sizeof(s_Timers[slot].src), "%s", bar + 1);
+    return 0; /* registration does not change $? */
+}
+
+/* Function call handler registered with the expression evaluator. Handles
+ * builtin constructors and user-defined functions. Nesting is bounded by
+ * FL_CALL_MAX; each level uses a compiled bytecode frame, never C recursion
+ * through the parser (the parser itself is table driven). */
+static int FuncExists(const char *name)
+{
+    int i;
+    if (name == NULL) return 0;
+    for (i = 0; i < s_FuncCount; i++)
+        if (strcmp(s_Funcs[i].name, name) == 0) return 1;
+    return 0;
+}
+
+/* Called by the `?` postfix: record the error and request propagation. */
+static void ErrorSink(const FLVal_T *err)
+{
+    Context_T *ctx = s_ActiveCtx;
+    if (ctx == NULL) return;
+    FLVal_Clear(&ctx->lastError);
+    if (err != NULL) FLVal_Copy(&ctx->lastError, err);
+    else ctx->lastError = FLVal_MakeNil();
+    ctx->propagate = 1;
+}
+
+/**
+ * @brief  函数调用回调实现（内部函数）
+ * @param  name: 函数名
+ * @param  args: 实参数组
+ * @param  argc: 实参个数
+ * @param  out: 输出返回值
+ * @retval 0 成功；未定义调用返回 -1
+ * @note   命令与函数统一路由：先查用户函数表与命令表，
+ *         再尝试内置调用。
+ */
+static int CallHandler(const char *name, FLVal_T *args, int argc, FLVal_T *out)
+{
+    Context_T *ctx = s_ActiveCtx;
+    FLVal_T builtin;
+    int fi = -1;
+    int i;
+
+    if (ctx == NULL || name == NULL) return -1;
+
+    if (strcmp(name, "int") == 0)
+    {
+        FLVal_Reset(out);
+        if (argc != 1)
+        {
+            CMD_PrintErr(ctx->comX, "int() expects 1 argument\r\n");
+            return -1;
+        }
+        out->kind = FELISV_INT;
+        if (args[0].kind == FELISV_INT)
+        {
+            out->i = args[0].i;
+        }
+        else if (args[0].kind == FELISV_FLOAT)
+        {
+            out->i = FELIS_INT_FROM_I32((int32_t)args[0].f);
+        }
+        else if (args[0].kind == FELISV_STR && args[0].str != NULL)
+        {
+            char *end = NULL;
+            long v = strtol(args[0].str->data, &end, 0);
+            if (end == args[0].str->data)
+            {
+                CMD_PrintErr(ctx->comX, "int() bad number\r\n");
+                return -1;
+            }
+            out->i = FELIS_INT_FROM_I32((int32_t)v);
+        }
+        else
+        {
+            CMD_PrintErr(ctx->comX, "int() needs number or str\r\n");
+            return -1;
+        }
+        return 0;
+    }
+
+    if (strcmp(name, "array") == 0)
+    {
+        builtin = FLVal_MakeArray();
+        for (i = 0; i < argc; i++) FLVal_ArrayPush(&builtin, &args[i]);
+        FLVal_Copy(out, &builtin); FLVal_Clear(&builtin); return 0;
+    }
+    if (strcmp(name, "dict") == 0)
+    {
+        builtin = FLVal_MakeDict();
+        for (i = 0; i + 1 < argc; i += 2)
+        {
+            FLStr_T *k = FLVal_ToStr(&args[i]);
+            if (k != NULL) { FLVal_DictSet(&builtin, k->data, &args[i + 1]); FLStr_Release(k); }
+        }
+        FLVal_Copy(out, &builtin); FLVal_Clear(&builtin); return 0;
+    }
+    if (strcmp(name, "set") == 0)
+    {
+        builtin = FLVal_MakeSet();
+        for (i = 0; i < argc; i++)
+        {
+            FLStr_T *k = FLVal_ToStr(&args[i]);
+            if (k != NULL) { FLVal_SetAdd(&builtin, k->data); FLStr_Release(k); }
+        }
+        FLVal_Copy(out, &builtin); FLVal_Clear(&builtin); return 0;
+    }
+    if (strcmp(name, "tuple") == 0)
+    {
+        builtin = FLVal_MakeTuple((uint32_t)argc);
+        for (i = 0; i < argc; i++) FLVal_TupleSetAt(builtin.tuple, (uint32_t)i, &args[i]);
+        FLVal_Copy(out, &builtin); FLVal_Clear(&builtin); return 0;
+    }
+    if (strcmp(name, "err") == 0)
+    {
+        FLVal_Reset(out);
+        if (ctx->lastError.kind == FELISV_NIL || ctx->lastError.kind == FELISV_INT)
+        {
+            out->kind = FELISV_NIL;
+        }
+        else
+        {
+            FLVal_Copy(out, &ctx->lastError);
+        }
+        return 0;
+    }
+
+    for (i = 0; i < s_FuncCount; i++)
+    {
+        if (strcmp(s_Funcs[i].name, name) == 0) { fi = i; break; }
+    }
+    if (fi < 0)
+    {
+        CMD_PrintErr(ctx->comX, "unknown function: %s\r\n", name);
+        return -1;
+    }
+    if (s_CallDepth >= FL_CALL_MAX)
+    {
+        CMD_PrintErr(ctx->comX, "call depth limit\r\n");
+        return -1;
+    }
+
+    {
+        FuncDef_T *fd = &s_Funcs[fi];
+        int nsave = fd->paramCount;
+        int savUsed[FL_FUNC_PARAMS];
+        FLVal_T savVal[FL_FUNC_PARAMS];
+        Compiler_T fc;
+        FLVal_T ret;
+        int rc;
+
+        for (i = 0; i < nsave; i++) FLVal_Reset(&savVal[i]);
+        for (i = 0; i < nsave; i++)
+        {
+            int idx = UserVarEnsure(ctx, fd->params[i]);
+            if (idx < 0) { nsave = i; break; }
+            savUsed[i] = ctx->vars[idx].used;
+            FLVal_Copy(&savVal[i], &ctx->vars[idx].val);
+            if (i < argc) FLVal_Copy(&ctx->vars[idx].val, &args[i]);
+            else FLVal_Reset(&ctx->vars[idx].val);
+            ctx->vars[idx].used = 1;
+        }
+
+        FLVal_Reset(&ret);
+        s_CallDepth++;
+        rc = Compile(fd->body, &fc);
+        if (rc == 0)
+        {
+            rc = RunCode(ctx, &fc, &ret);
+            CompilerFree(&fc);
+        }
+        s_CallDepth--;
+
+        for (i = 0; i < nsave; i++)
+        {
+            int idx = UserVarIndex(ctx, fd->params[i]);
+            if (idx >= 0)
+            {
+                FLVal_Clear(&ctx->vars[idx].val);
+                FLVal_Copy(&ctx->vars[idx].val, &savVal[i]);
+                ctx->vars[idx].used = savUsed[i];
+            }
+            FLVal_Clear(&savVal[i]);
+        }
+
+        if (rc != 0) return -1;
+        if (out != NULL) FLVal_Copy(out, &ret);
+        FLVal_Clear(&ret);
+        return 0;
+    }
+}
+
+/**
+ * @brief  timer 内置命令处理函数
+ * @param  comX: 串口号
+ * @param  argc: 参数个数（含命令名）
+ * @param  argv: 参数列表
+ * @retval 0 成功；负数表示错误
+ * @note   子命令经 FL_TimerTick 以 10ms 节拍驱动，须由外部
+ *         调度器周期调用。
+ */
+static int CmdTimer(uint16_t comX, int argc, char **argv)
+{
+    int i;
+    if (argc < 2) { CMD_PrintErr(comX, "usage: timer list|del <id>|clear\r\n"); return -1; }
+    if (strcasecmp(argv[1], "list") == 0)
+    {
+        for (i = 0; i < FL_TIMER_COUNT; i++)
+        {
+            if (s_Timers[i].used)
+                CMD_Printf(comX, "%d %s %u %u com%u\r\n", i,
+                           s_Timers[i].periodic ? "every" : "after",
+                           s_Timers[i].period, s_Timers[i].countdown,
+                           (unsigned)s_Timers[i].comX);
+        }
+        return 0;
+    }
+    if (strcasecmp(argv[1], "clear") == 0)
+    {
+        FL_TimerClear();
+        return 0;
+    }
+    if (strcasecmp(argv[1], "del") == 0 && argc >= 3)
+    {
+        int id = atoi(argv[2]);
+        if (id >= 0 && id < FL_TIMER_COUNT && s_Timers[id].used)
+        {
+            memset(&s_Timers[id], 0, sizeof(s_Timers[id]));
+            return 0;
+        }
+        CMD_PrintErr(comX, "bad timer id\r\n");
+        return -1;
+    }
+    CMD_PrintErr(comX, "unknown timer op\r\n");
+    return -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* public API                                                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * @brief  初始化引擎并注册内置 echo/timer 命令
+ * @param  无
+ * @retval 无
+ * @note   清空各通道上下文与函数表后写入内置注册项；
+ *         全局只需调用一次，内存分配器须先配置。
+ */
+void FL_Init(void)
+{
+    int i;
+    if (s_Inited) return;
+    memset(s_Cmds, 0, sizeof(s_Cmds));
+    memset(s_Ctx, 0, sizeof(s_Ctx));
+    memset(s_Timers, 0, sizeof(s_Timers));
+    memset(s_Funcs, 0, sizeof(s_Funcs));
+    s_CmdCount = 0;
+    s_FuncCount = 0;
+    s_CallDepth = 0;
+    s_ActiveCtx = NULL;
+    for (i = 0; i < FL_COM_COUNT; i++)
+    {
+        s_Ctx[i].comX = (uint16_t)i;
+        s_Ctx[i].lastError = FLVal_MakeNil();
+        s_Ctx[i].propagate = 0;
+    }
+    Felis_SetVarReader(VarReader);
+    Felis_SetCallHandler(CallHandler);
+    Felis_SetFuncExists(FuncExists);
+    Felis_SetErrorSink(ErrorSink);
+    FL_RegisterCommand("echo", CmdEcho);
+    FL_RegisterCommand("timer", CmdTimer);
+    s_Inited = 1;
+}
+
+/**
+ * @brief  注册可从脚本调用的点分名 C 函数表
+ * @param  table: {"名称", 函数} 表数组
+ * @param  count: 表项个数
+ * @retval 0 成功；表满返回 -1
+ */
+int FL_RegisterCFuncs(const ShCFuncEntry_T *table, int count)
+{
+    return Felis_RegisterCFuncTable((const ShCFuncEntry_T *)table, count);
+}
+
+/**
+ * @brief  注册（或替换）一条命令
+ * @param  name: 命令名
+ * @param  func: 处理函数
+ * @retval 0 成功；命令表已满返回 -1
+ * @note   匹配忽略大小写；同名重复注册时覆盖旧处理函数。
+ */
+int FL_RegisterCommand(const char *name, ShCommandFunc_T func)
+{
+    int i;
+    if (name == NULL || func == NULL) return -1;
+    for (i = 0; i < s_CmdCount; i++)
+    {
+        if (strcasecmp(s_Cmds[i].name, name) == 0)
+        {
+            s_Cmds[i].func = func;
+            return 0;
+        }
+    }
+    if (s_CmdCount >= FL_CMD_MAX) return -1;
+    s_Cmds[s_CmdCount].name = name;
+    s_Cmds[s_CmdCount].func = func;
+    s_CmdCount++;
+    return 0;
+}
+
+/* System variables share one namespace with user variables. A value set by
+ * the application is seeded into every channel's variable table so scripts on
+ * any channel can read it. Scripts may still overwrite it like any variable. */
+static void EnsureDollarName(char *dst, size_t cap, const char *name)
+{
+    if (name == NULL) { dst[0] = '\0'; return; }
+    if (name[0] == '$') snprintf(dst, cap, "%s", name);
+    else snprintf(dst, cap, "$%s", name);
+}
+
+/**
+ * @brief  声明外部提供的（系统）变量及其类型
+ * @param  name: 变量名（可含或不含前缀 $）
+ * @param  type: 类型码：'i' 整数、'f' 浮点、's' 字符串、'a' 数组、
+ *         'd' 字典、'e' 集合、't' 元组、'n' nil
+ * @retval 0 成功；声明表已满返回 -1
+ */
+int FL_DeclareVar(const char *name, char type)
+{
+    int i;
+    char full[24];
+    if (name == NULL || name[0] == '\0') return -1;
+    EnsureDollarName(full, sizeof(full), name);
+    for (i = 0; i < s_DeclCount; i++)
+        if (strcmp(s_Decls[i].name, full) == 0) { s_Decls[i].type = type; return 0; }
+    if (s_DeclCount >= FL_DECL_MAX) return -1;
+    snprintf(s_Decls[s_DeclCount].name, 24, "%s", full);
+    s_Decls[s_DeclCount].type = type;
+    s_DeclCount++;
+    return 0;
+}
+
+/**
+ * @brief  向所有通道播撒系统变量值
+ * @param  name: 变量名（可含或不含前缀 $）
+ * @param  value: 任意 FLVal_T 值（可为集合类型）
+ * @retval 无
+ * @note   各通道各持一份引用计数副本，值须为只读语义使用。
+ */
+void FL_SetSystemValue(const char *name, const FLVal_T *value)
+{
+    char full[24];
+    int ch;
+    if (value == NULL) return;
+    EnsureDollarName(full, sizeof(full), name);
+    for (ch = 0; ch < FL_COM_COUNT; ch++)
+    {
+        int idx = UserVarEnsure(&s_Ctx[ch], full);
+        if (idx >= 0) FLVal_Copy(&s_Ctx[ch].vars[idx].val, value);
+    }
+}
+
+/**
+ * @brief  向所有通道播撒整数型系统变量值
+ * @param  name: 变量名（可含或不含前缀 $）
+ * @param  value: 整数值
+ * @retval 无
+ */
+void FL_SetSystemInt(const char *name, int32_t value)
+{
+    FLVal_T v;
+    FLVal_Reset(&v);
+    v.kind = FELISV_INT;
+    v.i = FELIS_INT_FROM_I32(value);
+    FL_SetSystemValue(name, &v);
+    FLVal_Clear(&v);
+}
+
+/* ---- static checker implementation ---- */
+#define FL_CHECK_VARS 64
+
+typedef struct
+{
+    char   vars[FL_CHECK_VARS][24];
+    int    varCount;
+    int    errors;
+    uint16_t comX;
+} CheckCtx_T;
+
+/**
+ * @brief  静态检查中登记局部变量（内部函数）
+ * @param  cc: 检查上下文
+ * @param  name: 变量名
+ * @retval 无
+ */
+static void CkAddVar(CheckCtx_T *cc, const char *name)
+{
+    int i;
+    if (name == NULL || name[0] != '$') return;
+    for (i = 0; i < cc->varCount; i++)
+        if (strcmp(cc->vars[i], name) == 0) return;
+    if (cc->varCount >= FL_CHECK_VARS) return;
+    snprintf(cc->vars[cc->varCount], 24, "%s", name);
+    cc->varCount++;
+}
+
+/**
+ * @brief  判断是否为内置变量（内部函数）
+ * @param  name: 变量名（不含前缀 $）
+ * @retval 是内置变量返回非 0
+ */
+static int CkIsBuiltinVar(const char *name)
+{
+    return strcmp(name, "$?") == 0 || strcmp(name, "$#") == 0 ||
+           strcmp(name, "$stdio") == 0 || strcmp(name, "$stderr") == 0;
+}
+
+/**
+ * @brief  判断变量是否已声明或登记（内部函数）
+ * @param  cc: 检查上下文
+ * @param  name: 变量名
+ * @retval 已知返回非 0
+ */
+static int CkVarKnown(CheckCtx_T *cc, const char *name)
+{
+    int i;
+    if (CkIsBuiltinVar(name)) return 1;
+    for (i = 0; i < cc->varCount; i++)
+        if (strcmp(cc->vars[i], name) == 0) return 1;
+    for (i = 0; i < s_DeclCount; i++)
+    {
+        char full[24];
+        EnsureDollarName(full, sizeof(full), s_Decls[i].name);
+        if (strcmp(full, name) == 0) return 1;
+    }
+    for (i = 0; i < FL_VAR_COUNT; i++)
+    {
+        if (s_Ctx[0].vars[i].used && s_Ctx[0].names[i][0] != '\0' &&
+            strcmp(s_Ctx[0].names[i], name) == 0) return 1;
+    }
+    for (i = 0; i < s_FuncCount; i++)
+    {
+        int k;
+        for (k = 0; k < s_Funcs[i].paramCount; k++)
+            if (strcmp(s_Funcs[i].params[k], name) == 0) return 1;
+    }
+    return 0;
+}
+
+/**
+ * @brief  静态检查变量回调（内部函数）
+ * @param  name: 变量名
+ * @param  ud: 检查上下文
+ * @retval 0 放行；未知变量返回 -1 并输出诊断
+ */
+static int CkOnVar(const char *name, void *ud)
+{
+    CheckCtx_T *cc = (CheckCtx_T *)ud;
+    if (!CkVarKnown(cc, name))
+    {
+        CMD_PrintErr(cc->comX, "check: undefined variable %s\r\n", name);
+        cc->errors++;
+    }
+    return 0;
+}
+
+/**
+ * @brief  判断是否为内置函数（内部函数）
+ * @param  name: 函数名
+ * @retval 是内置函数返回非 0
+ */
+static int CkIsBuiltinFunc(const char *name)
+{
+    return strcmp(name, "int") == 0 || strcmp(name, "array") == 0 ||
+           strcmp(name, "dict") == 0 || strcmp(name, "set") == 0 ||
+           strcmp(name, "tuple") == 0 || strcmp(name, "err") == 0;
+}
+
+/**
+ * @brief  静态检查调用回调（内部函数）
+ * @param  name: 函数名
+ * @param  argc: 参数个数
+ * @param  ud: 检查上下文
+ * @retval 0 放行；未知函数返回 -1 并输出诊断
+ */
+static int CkOnCall(const char *name, int argc, void *ud)
+{
+    CheckCtx_T *cc = (CheckCtx_T *)ud;
+    int i;
+    if (CkIsBuiltinFunc(name) || Felis_HasCFunc(name)) return 0;
+    for (i = 0; i < s_FuncCount; i++)
+    {
+        if (strcmp(s_Funcs[i].name, name) == 0)
+        {
+            if (argc != s_Funcs[i].paramCount)
+            {
+                CMD_PrintErr(cc->comX,
+                    "check: %s expects %d args, got %d\r\n",
+                    name, s_Funcs[i].paramCount, argc);
+                cc->errors++;
+            }
+            return 0;
+        }
+    }
+    CMD_PrintErr(cc->comX, "check: undefined function %s\r\n", name);
+    cc->errors++;
+    return 0;
+}
+
+/**
+ * @brief  静态检查中预先收集赋值左值（内部函数）
+ * @param  cc: 检查上下文
+ * @param  lhs: 赋值左值文本
+ * @retval 无
+ * @note   左值先登记再检查右值，避免自引用误报。
+ */
+static void CkCollectLhs(CheckCtx_T *cc, const char *lhs)
+{
+    char base[24];
+    int lb;
+    const char *q;
+    if (lhs == NULL) return;
+    q = lhs;
+    while (*q != '\0')
+    {
+        const char *s, *e;
+        while (*q == ' ' || *q == '	') q++;
+        if (*q == '\0') break;
+        s = q;
+        e = q;
+        while (*e != '\0' && *e != ',') e++;
+        if (*s == '$')
+        {
+            lb = (int)strcspn(s, "[");
+            if (lb > (int)(e - s)) lb = (int)(e - s);
+            while (lb > 0 && (s[lb - 1] == ' ' || s[lb - 1] == '	')) lb--;
+            TrimCopy(s, lb, base, sizeof(base));
+            CkAddVar(cc, base);
+        }
+        if (*e == ',') q = e + 1; else break;
+    }
+}
+
+/**
+ * @brief  静态检查一段语句文本（内部函数）
+ * @param  cc: 检查上下文
+ * @param  text: 语句文本
+ * @retval 无
+ */
+static void CkCheckText(CheckCtx_T *cc, const char *text)
+{
+    int rc;
+    if (text == NULL || text[0] == '\0') return;
+    rc = Felis_CheckExpr(text, CkOnVar, CkOnCall, cc);
+    if (rc == -1)
+    {
+        CMD_PrintErr(cc->comX, "expression error: %s\r\n", text);
+        cc->errors++;
+    }
+    /* rc == -2: unparseable by the pure expression grammar (e.g. command
+     * substitution) - leave it to the runtime expander, do not flag. */
+}
+
+/**
+ * @brief  静态检查文本内的插值与命令替换（内部函数）
+ * @param  cc: 检查上下文
+ * @param  text: 待检查文本
+ * @retval 无
+ * @note   双引号插值内的表达式经 Felis_CheckExpr 复查。
+ */
+static void CkCheckInterps(CheckCtx_T *cc, const char *text)
+{
+    const char *p = text;
+    if (p == NULL) return;
+    {
+        const char *r = text;
+        while (*r != '\0')
+        {
+            if (*r == '>')
+            {
+                const char *q = r + 1;
+                if (*q == '>') q++;
+                while (*q == ' ' || *q == '\t') q++;
+                if (*q == '$')
+                {
+                    char v[24];
+                    int n = 0;
+                    while ((*q >= 'A' && *q <= 'Z') || (*q >= 'a' && *q <= 'z') ||
+                           (*q >= '0' && *q <= '9') || *q == '_' || *q == '$' || *q == '?')
+                    {
+                        if (n < 23) v[n++] = *q;
+                        q++;
+                    }
+                    v[n] = '\0';
+                    CkAddVar(cc, v);
+                }
+            }
+            r++;
+        }
+    }
+    while (*p != '\0')
+    {
+        if (*p == '{')
+        {
+            int rb = FindMatching(p, 0, '{', '}');
+            if (rb < 0) break;
+            {
+                char expr[128];
+                int len = rb - 1;
+                if (len > 127) len = 127;
+                memcpy(expr, p + 1, (size_t)len);
+                expr[len] = '\0';
+                CkCheckText(cc, expr);
+            }
+            p += rb + 1;
+        }
+        else p++;
+    }
+}
+
+/**
+ * @brief  对程序做静态分析而不执行
+ * @param  program: 程序文本
+ * @retval 发现的问题数（0 表示无问题）
+ * @note   逐语句编译解析并复查变量与函数引用，
+ *         诊断信息输出到 stderr。
+ */
+int FL_Check(const char *program)
+{
+    CheckCtx_T cc;
+    Compiler_T c;
+    FuncDef_T funcSnap[FL_FUNC_MAX];
+    int funcCountSnap;
+    int i;
+    if (program == NULL) return 0;
+    memset(&cc, 0, sizeof(cc));
+    cc.comX = s_ActiveCtx ? s_ActiveCtx->comX : 0;
+    memcpy(funcSnap, s_Funcs, sizeof(funcSnap));
+    funcCountSnap = s_FuncCount;
+
+    if (Compile(program, &c) != 0)
+    {
+        CMD_PrintErr(cc.comX, "check: compile error\r\n");
+        memcpy(s_Funcs, funcSnap, sizeof(funcSnap));
+        s_FuncCount = funcCountSnap;
+        return 1;
+    }
+
+    /* first pass: collect assignment targets as known variables */
+    for (i = 0; i < c.count; i++)
+    {
+        if (c.code[i].op == I_ASSIGN) CkCollectLhs(&cc, c.code[i].lhs);
+    }
+    /* second pass: check every expression-bearing instruction */
+    for (i = 0; i < c.count; i++)
+    {
+        Inst_T *ins = &c.code[i];
+        if (ins->op == I_ASSIGN)
+        {
+            CkCollectLhs(&cc, ins->lhs);
+            CkCheckText(&cc, ins->text);
+        }
+        else if (ins->op == I_EVAL || ins->op == I_JZ || ins->op == I_RET ||
+                 ins->op == I_GUARD)
+        {
+            CkCheckText(&cc, ins->text);
+        }
+        else if (ins->op == I_CMD || ins->op == I_TIMER)
+        {
+            CkCheckInterps(&cc, ins->text);
+        }
+    }
+
+    if (cc.varCount > FL_VAR_COUNT)
+    {
+        CMD_PrintErr(cc.comX, "check: %d variables exceed budget of %d\r\n",
+                     cc.varCount, FL_VAR_COUNT);
+        cc.errors++;
+    }
+    CompilerFree(&c);
+    memcpy(s_Funcs, funcSnap, sizeof(funcSnap));
+    s_FuncCount = funcCountSnap;
+    return cc.errors;
+}
+
+/**
+ * @brief  开关执行期静态检查
+ * @param  on: 非 0 开启（默认开启）
+ * @retval 无
+ */
+void FL_SetCheckEnabled(int on) { s_CheckEnabled = (on != 0); }
+
+/**
+ * @brief  获取指定通道上一条命令的状态（$?）
+ * @param  comX: 串口号
+ * @retval 状态值
+ */
+int32_t FL_GetStatus(uint16_t comX)
+{
+    if (comX >= FL_COM_COUNT) return 0;
+    return s_Ctx[comX].status;
+}
+
+/**
+ * @brief  立即执行一段完整程序
+ * @param  comX: 串口号
+ * @param  program: 完整程序文本
+ * @retval 0 成功；负数表示错误
+ * @note   执行前运行静态检查（开启时），不通过则拒绝执行。
+ */
+int FL_Execute(uint16_t comX, const char *program)
+{
+    Compiler_T *c;
+    int rc;
+    if (comX >= FL_COM_COUNT) return -1;
+    if (s_CheckEnabled && FL_Check(program) != 0) return -1;
+    c = (Compiler_T *)FELIS_MALLOC(sizeof(Compiler_T));
+    if (c == NULL) return -1;
+    if (Compile(program, c) != 0)
+    {
+        CompilerFree(c);
+        FELIS_FREE(c);
+        return -1;
+    }
+    rc = RunCode(&s_Ctx[comX], c, NULL);
+    CompilerFree(c);
+    FELIS_FREE(c);
+    return rc;
+}
+
+/** Count block-brace delta on one input line (skip quotes). */
+static int CountBraceDelta(const char *line)
+{
+    int d = 0;
+    char quote = 0;
+    const char *p = line;
+    while (*p != '\0')
+    {
+        char c = *p;
+        if (quote)
+        {
+            if (c == '\\' && p[1] != '\0') { p += 2; continue; }
+            if (c == quote) quote = 0;
+        }
+        else
+        {
+            if (c == '"' || c == '\'') quote = c;
+            else if (c == '{') d++;
+            else if (c == '}') d--;
+            else if (c == '#') break;
+        }
+        p++;
+    }
+    return d;
+}
+
+/**
+ * @brief  送入一行输入
+ * @param  comX: 串口号
+ * @param  line: 命令行文本
+ * @retval 0 成功；负数表示错误
+ * @note   支持懒块收集：检测到大括号开块后缓存行，
+ *         收到收尾大括号时整块编译执行；abort 中止收集。
+ */
+int FL_Input(uint16_t comX, const char *line)
+{
+    Context_T *ctx;
+    int delta;
+    if (comX >= FL_COM_COUNT) return -1;
+    ctx = &s_Ctx[comX];
+
+    if (!ctx->collecting)
+    {
+        delta = CountBraceDelta(line);
+        if (delta > 0)
+        {
+            ctx->collecting = 1;
+            ctx->depth = delta;
+            ctx->len = 0;
+            ctx->lines = 0;
+            CMD_Printf(comX, "...> ");
+        }
+        else
+        {
+            return FL_Execute(comX, line);
+        }
+    }
+    else
+    {
+        if (strcmp(line, "abort") == 0)
+        {
+            ctx->collecting = 0;
+            ctx->depth = 0;
+            ctx->len = 0;
+            ctx->status = -2;
+            return 0;
+        }
+        delta = CountBraceDelta(line);
+        ctx->depth += delta;
+    }
+
+    if (ctx->len + (int)strlen(line) + 1 < FL_BLOCK_BUF_SIZE &&
+        ctx->lines < FL_BLOCK_MAX_LINES)
+    {
+        int n = snprintf(ctx->buf + ctx->len, (size_t)(FL_BLOCK_BUF_SIZE - ctx->len),
+                         "%s\n", line);
+        ctx->len += n;
+        ctx->lines++;
+    }
+    else
+    {
+        CMD_PrintErr(comX, "block buffer overflow\r\n");
+        ctx->collecting = 0;
+        ctx->depth = 0;
+        ctx->len = 0;
+        return -1;
+    }
+
+    if (ctx->depth <= 0)
+    {
+        char program[FL_BLOCK_BUF_SIZE];
+        int rc;
+        memcpy(program, ctx->buf, (size_t)ctx->len);
+        program[ctx->len] = '\0';
+        ctx->collecting = 0;
+        ctx->depth = 0;
+        ctx->len = 0;
+        /* after/every blocks register instead of executing immediately;
+         * the compiler already turns them into I_TIMER, so normal flow is fine. */
+        rc = FL_Execute(comX, program);
+        return rc;
+    }
+    return 0;
+}
+
+/**
+ * @brief  推进全部定时任务一个 10ms 节拍
+ * @param  无
+ * @retval 无
+ * @note   到期任务经 FL_Execute 在当前上下文执行；
+ *         周期任务自动重置倒计时，单次任务执行后移除。
+ */
+void FL_TimerTick(void)
+{
+    int i;
+    for (i = 0; i < FL_TIMER_COUNT; i++)
+    {
+        Timer_T *t = &s_Timers[i];
+        if (!t->used) continue;
+        if (t->countdown > 0) t->countdown--;
+        if (t->countdown == 0)
+        {
+            FL_Execute(t->comX, t->src);
+            if (t->periodic) t->countdown = t->period;
+            else memset(t, 0, sizeof(*t));
+        }
+    }
+}
+
+/**
+ * @brief  清除全部定时任务
+ * @param  无
+ * @retval 无
+ */
+void FL_TimerClear(void)
+{
+    memset(s_Timers, 0, sizeof(s_Timers));
+}

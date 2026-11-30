@@ -1,0 +1,142 @@
+#ifndef __BSP_UART_H
+#define __BSP_UART_H
+
+#include "bsp_system.h"
+#include "bsp_fifo.h"
+
+#include <stdio.h>
+#include <stdint.h>
+
+/* 缓存大小设置 */
+#define UART_BUFFER_SIZE        256  /* 兼容旧接口：printf 临时缓冲等 */
+#define UART_RX_DMA_SIZE        256  /* RX 循环 DMA 缓冲：HT=128 / TC=256 */
+#define UART_RX_FIFO_SIZE       1024 /* RX 软件 FIFO，容纳多帧数据 */
+#define UART_TX_DMA_SIZE        256  /* TX DMA 暂存缓冲 */
+#define UART_TX_FIFO_SIZE       512  /* TX 软件 FIFO */
+#define UART_TX_USE_BUFFER      1
+
+/* 超时时间设置 */
+#define UART_RX_TIMEOUT         3000 /* 接收超时时间（未使用，保留接口） */
+
+/* 串口调试设置 */
+#define UART_DEBUG              COM1
+#define DEBUG_PRINTF(...)       UART_Printf(UART_DEBUG, __VA_ARGS__)
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* USART 端口：COM1=USART1(USB1)，COM2=USART2(蓝牙APP)，COM3=UART5(雷达)，COM4=USART3(USB3) */
+typedef enum __UartPort_T
+{
+    COM1, COM2, COM3, COM4, COM_COUNT
+} UartPort_T;
+
+/* 接收完成回调 */
+typedef void (*UartReceiveCallback_T)(UartPort_T comX, uint8_t *buffer, uint32_t length);
+/* 发送开始/完成回调 */
+typedef void (*UartSimpleCallback_T)(UartPort_T comX);
+
+/* USART 控制块 */
+typedef struct __UartBlock_T
+{
+    FIFO_T RxFIFO;
+#if UART_TX_USE_BUFFER
+    FIFO_T TxFIFO;
+#endif
+
+    /* FIFO 实现以 size = 容量 + 1 的下标访问存储区（多一个哨兵位区分空/满），
+       因此存储区必须比逻辑容量多分配 1 字节，否则写指针绕到边界时会越界踩到相邻成员 */
+    uint8_t RxBuffer[UART_RX_FIFO_SIZE + 1U]; /* RX 软件 FIFO 存储区 */
+#if UART_TX_USE_BUFFER
+    uint8_t TxBuffer[UART_TX_FIFO_SIZE + 1U]; /* TX 软件 FIFO 存储区 */
+    uint8_t TxDmaBuffer[UART_TX_DMA_SIZE]; /* TX DMA 暂存 */
+#endif
+    uint8_t RxDmaBuffer[UART_RX_DMA_SIZE]; /* RX 循环 DMA 目标缓冲 */
+
+    uint8_t InitFlag;
+    UART_HandleTypeDef UART_Handle;
+    DMA_HandleTypeDef RxDMAHandle;
+#if UART_TX_USE_BUFFER
+    DMA_HandleTypeDef TxDMAHandle;
+#endif
+    IRQn_Type UART_IRQn;
+    IRQn_Type RxDMA_IRQn;
+#if UART_TX_USE_BUFFER
+    IRQn_Type TxDMA_IRQn;
+#endif
+
+    volatile uint32_t TxBytes, TxErrors, TxCompleteEvents, TxDroppedBytes;
+    volatile uint32_t RxBytes, RxErrors, RxIdleEvents;
+    volatile uint32_t RxHalfEvents;   /* DMA 半传输(HT)事件次数 */
+    volatile uint32_t RxFullEvents;   /* DMA 全传输(TC)事件次数 */
+    volatile uint32_t RxDroppedBytes; /* RX FIFO 满导致丢弃的字节数 */
+    volatile uint32_t RxDmaPosition;  /* 已发布到的循环 DMA 写位置(0..UART_RX_DMA_SIZE-1) */
+    volatile uint8_t TxBusyFlag;
+
+    UartPort_T PortNumber;
+    uint8_t RxEnable;
+    uint8_t TxEnable;
+
+    UartReceiveCallback_T receiveFinishCallback;
+    UartSimpleCallback_T transmitStartCallback;
+    UartSimpleCallback_T transmitFinishCallback;
+} UartBlock_T;
+
+/* 发送状态 */
+typedef enum __UartTxState_T
+{
+    UART_TX_STATE_COMPLETE, /* 发送完成，FIFO为空 */
+    UART_TX_STATE_BUSY,     /* 正在发送 */
+    UART_TX_STATE_HAS_DATA, /* FIFO 中还有数据 */
+    UART_TX_STATE_ERROR     /* 错误状态 */
+} UartTxState_T;
+
+/* 接收状态 */
+typedef enum __UartRxState_T
+{
+    UART_RX_STATE_COMPLETE, /* 无数据 */
+    UART_RX_STATE_BUSY,     /* 接收中 */
+    UART_RX_STATE_HAS_DATA, /* FIFO 中有数据 */
+    UART_RX_STATE_ERROR     /* 错误状态 */
+} UartRxState_T;
+
+/* 函数定义 */
+void UART_Init(void);
+#if UART_TX_USE_BUFFER
+UartTxState_T UART_ProcessTx(UartPort_T comX);
+#endif
+UartRxState_T UART_ProcessRx(UartPort_T comX);
+uint32_t UART_GetRxLength(UartPort_T comX);
+uint32_t UART_ReadRx(UartPort_T comX, uint8_t *buffer, uint32_t maxLength);
+void UART_SendArray(UartPort_T comX, uint8_t *array, uint16_t size);
+void UART_SendString(UartPort_T comX, const char *string);
+void UART_Printf(UartPort_T comX, const char *format, ...);
+void UART_SendArrayImm(UartPort_T comX, uint8_t *array, uint16_t size);
+void UART_SendStringImm(UartPort_T comX, const char *string);
+void UART_PrintfImm(UartPort_T comX, const char *format, ...);
+uint8_t UART_IsReceivedArray(UartPort_T comX, uint8_t *array, uint16_t size);
+uint8_t UART_IsReceivedString(UartPort_T comX, const char *string);
+void UART_ClearRxFIFO(UartPort_T comX);
+void UART_ClearTxFIFO(UartPort_T comX);
+void UART_VaListPrintf(UartPort_T comX, const char *format, va_list arg);
+void UART_SetBaudRate(UartPort_T comX, uint32_t newBaud);
+void UART_SetParity(UartPort_T comX, uint32_t parity);
+void UART_SetStopBits(UartPort_T comX, uint32_t stopBits);
+UartBlock_T *UART_FindBlockByPort(UartPort_T comX);
+
+/* 中断入口辅助函数（供 stm32f4xx_it.c 调用） */
+void UART_DMA_IRQHandler(DMA_Stream_TypeDef *stream);
+UART_HandleTypeDef *UART_GetHandle(UartPort_T comX);
+
+/* 回调函数 */
+void UART_RxCpltCallback(UartPort_T comX, uint8_t *buffer, uint32_t length);
+void UART_SetReceiveFinishCallback(UartPort_T comX, UartReceiveCallback_T finishCallback);
+void UART_SetTransmitStartCallback(UartPort_T comX, UartSimpleCallback_T startCallback);
+void UART_SetTransmitFinishCallback(UartPort_T comX, UartSimpleCallback_T finishCallback);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* __BSP_UART_H */

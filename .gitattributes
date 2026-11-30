@@ -1,0 +1,10 @@
+# 本仓库的换行与编码是混的，禁止 git 做任何行尾转换。
+#
+# - Board/ Middleware/ User/ 下的 .c/.h 与 doc/*.md 是 CRLF（源码还是 GBK 编码）
+# - Project/CMake/build_check.sh 是 LF（bash 脚本）
+#
+# 本机 core.autocrlf=true，默认行为是「提交时把 CRLF 归一成 LF、检出时再按平台加回」：
+# 对 GBK 源码会让每次克隆后整文件变成 diff，对 shell 脚本会塞进 \r 导致
+# `bash: $'\r': command not found`。因此这里一律按工作区字节原样存取，
+# 比较差异时用 `git diff --ignore-cr-at-eol`（见 AGENTS.md 第 11 节）。
+* -text

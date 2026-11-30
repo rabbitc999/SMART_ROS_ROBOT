@@ -1,0 +1,144 @@
+/* ============================================================================
+ * felis_expr.gram - expression grammar for the embedded sh engine.
+ *
+ * AUTHORITATIVE SOURCE for the expression syntax (doc/06 section 10.2).
+ * To change syntax, edit THIS file and re-run:
+ *   <HareParse>/build/bin/HareParse.exe --grammar-file felis_expr.gram \
+ *       --out-dir generated --lang c
+ *
+ * Table-driven LR parser: explicit state stack, never recurses on C stack.
+ * Semantic value = index into static AST pool (FLA_*). -1 means failure.
+ * ========================================================================== */
+
+%mode ielr
+%value_type int
+%prefix Felis
+%start expr_start
+/* The layered expression grammar (expr/and_expr/.../postfix) encodes
+ * precedence structurally. The generated IELR table has no unresolved
+ * conflicts; keep the expectation explicit so future grammar changes
+ * are caught at generation time. */
+%expect 0
+
+%token regex NUMBER   "0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?|\.[0-9]+([eE][+-]?[0-9]+)?"
+%token regex STRING   "\"[^\"]*\""
+%token regex SQUOTE   "'[^']*'"
+%token regex SYSVAR   "\\$[?#A-Za-z_][A-Za-z0-9_]*"
+%token regex IDENT    "[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*"
+
+%define PLUS    "+"
+%define MINUS   "-"
+%define STAR    "*"
+%define SLASH   "/"
+%define DSLASH  "//"
+%define PERCENT "%"
+%define AMP     "&"
+%define PIPE    "\|"
+%define TILDE   "~"
+%define BANG    "!"
+%define EQ      "=="
+%define NE      "!="
+%define LE      "<="
+%define GE      ">="
+%define LT      "<"
+%define GT      ">"
+%define ANDAND  "&&"
+%define OROR    "\|\|"
+%define LPAREN  "("
+%define RPAREN  ")"
+%define LBRACKET "\["
+%define RBRACKET "\]"
+%define LBRACE  "\{"
+%define RBRACE  "\}"
+%define COLON   ":"
+%define COMMA   ","
+%define DOT     "\."
+%define QUESTION "\?"
+
+%code
+#include "felis_ast.h"
+extern int Felis_TokenValue(const void *pToken);
+#define PARSER_USER_TOKEN_VALUE(pToken) \
+    Felis_TokenValue((const void *)(pToken))
+%endcode
+
+/* ---------- entry ---------- */
+expr_start := expr { $$ = $1; };
+
+/* ---------- priority 1: || ---------- */
+expr := expr OROR and_expr { $$ = FLA_Bin(FELISOP_OR, $1, $3); }
+      | and_expr { $$ = $1; };
+
+/* ---------- priority 2: && ---------- */
+and_expr := and_expr ANDAND bor_expr { $$ = FLA_Bin(FELISOP_AND, $1, $3); }
+          | bor_expr { $$ = $1; };
+
+/* ---------- priority 3: | ---------- */
+bor_expr := bor_expr PIPE band_expr { $$ = FLA_Bin(FELISOP_BOR, $1, $3); }
+          | band_expr { $$ = $1; };
+
+/* ---------- priority 4: & ---------- */
+band_expr := band_expr AMP eq_expr { $$ = FLA_Bin(FELISOP_BAND, $1, $3); }
+           | eq_expr { $$ = $1; };
+
+/* ---------- priority 5: == != ---------- */
+eq_expr := eq_expr EQ rel_expr { $$ = FLA_Bin(FELISOP_EQ, $1, $3); }
+         | eq_expr NE rel_expr { $$ = FLA_Bin(FELISOP_NE, $1, $3); }
+         | rel_expr { $$ = $1; };
+
+/* ---------- priority 6: < <= > >= ---------- */
+rel_expr := rel_expr LT add_expr { $$ = FLA_Bin(FELISOP_LT, $1, $3); }
+          | rel_expr LE add_expr { $$ = FLA_Bin(FELISOP_LE, $1, $3); }
+          | rel_expr GT add_expr { $$ = FLA_Bin(FELISOP_GT, $1, $3); }
+          | rel_expr GE add_expr { $$ = FLA_Bin(FELISOP_GE, $1, $3); }
+          | add_expr { $$ = $1; };
+
+/* ---------- priority 7: + - ---------- */
+add_expr := add_expr PLUS mul_expr { $$ = FLA_Bin(FELISOP_ADD, $1, $3); }
+          | add_expr MINUS mul_expr { $$ = FLA_Bin(FELISOP_SUB, $1, $3); }
+          | mul_expr { $$ = $1; };
+
+/* ---------- priority 8: * / % ---------- */
+mul_expr := mul_expr STAR unary { $$ = FLA_Bin(FELISOP_MUL, $1, $3); }
+          | mul_expr SLASH unary { $$ = FLA_Bin(FELISOP_DIV, $1, $3); }
+          | mul_expr DSLASH unary { $$ = FLA_Bin(FELISOP_IDIV, $1, $3); }
+          | mul_expr PERCENT unary { $$ = FLA_Bin(FELISOP_MOD, $1, $3); }
+          | unary { $$ = $1; };
+
+/* ---------- priority 9: unary ---------- */
+unary := BANG unary   { $$ = FLA_Unary(FELISOP_NOT, $2); }
+       | TILDE unary  { $$ = FLA_Unary(FELISOP_BNOT, $2); }
+       | MINUS unary  { $$ = FLA_Unary(FELISOP_NEG, $2); }
+       | postfix { $$ = $1; };
+
+/* ---------- priority 10: postfix (index / method) ---------- */
+postfix := primary { $$ = $1; }
+         | postfix LBRACKET expr RBRACKET { $$ = FLA_Index($1, $3); }
+         | postfix DOT IDENT LPAREN RPAREN { $$ = FLA_Method($1, $3, -1); }
+         | postfix QUESTION { $$ = FLA_Try($1); }
+         | postfix DOT IDENT LPAREN arglist RPAREN { $$ = FLA_Method($1, $3, $5); };
+
+/* ---------- priority 11: primary ---------- */
+primary := NUMBER  { $$ = $1; }
+         | STRING  { $$ = $1; }
+         | SQUOTE  { $$ = $1; }
+         | SYSVAR  { $$ = $1; }
+         | IDENT   { $$ = $1; }
+         | LPAREN expr RPAREN { $$ = $2; }
+         | IDENT LPAREN RPAREN { $$ = FLA_Call($1, -1); }
+         | IDENT LPAREN arglist RPAREN { $$ = FLA_Call($1, $3); }
+         | LBRACKET RBRACKET { $$ = FLA_Array(-1); }
+         | LBRACKET arglist RBRACKET { $$ = FLA_Array($2); }
+         | dict { $$ = FLA_Dict($1); };
+
+/* ---------- dictionary literal: {"k":v, "k2":v2}
+ * key is a STRING token (the "{ followed by STRING" disambiguation rule);
+ * empty map uses dict() call instead, to avoid clashing with command subst. ---------- */
+dict := LBRACE kvlist RBRACE { $$ = $2; };
+
+kvlist := STRING COLON expr { $$ = FLA_KV($1, $3, -1); }
+        | kvlist COMMA STRING COLON expr { $$ = FLA_KV($3, $5, $1); };
+
+/* ---------- argument list (left recursive) ---------- */
+arglist := expr { $$ = FLA_Arg($1, -1); }
+         | arglist COMMA expr { $$ = FLA_Arg($3, $1); };
