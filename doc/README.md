@@ -16,6 +16,7 @@
 | Felis 脚本怎么写：语法、变量、函数、`drop`/`gc` | [08-felis-scripting.md](08-felis-scripting.md) |
 | 脚本语言还缺什么、怎么扩展 | [09-felis-roadmap.md](09-felis-roadmap.md) |
 | 交接结论、不可回退的约束、完成度 | [../AGENTS.md](../AGENTS.md) |
+| 上位机 ROS2 工作空间怎么编译、怎么跑、有哪些话题 | [../ROS2/README.md](../ROS2/README.md) |
 
 ## 文档清单
 
@@ -30,6 +31,7 @@
 | 07 | [07-gamepad-control.md](07-gamepad-control.md) | 手柄遥控操作手册 | 手柄已实机验证 |
 | 08 | [08-felis-scripting.md](08-felis-scripting.md) | Felis 脚本语言完整参考 | **已实现，已上机验证** |
 | 09 | [09-felis-roadmap.md](09-felis-roadmap.md) | 未实现部分与扩展设想 | 设计稿 |
+| — | [../ROS2/README.md](../ROS2/README.md) | 上位机 ROS2：Rust 核心、桥接节点、URDF、导航 | 代码已落地，未上机 |
 
 ## 阅读路线
 

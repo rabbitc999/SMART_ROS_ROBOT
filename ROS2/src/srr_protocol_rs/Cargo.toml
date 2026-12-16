@@ -1,0 +1,18 @@
+[package]
+name = "srr_protocol"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "STM32F407 <-> ROS2 HEX 协议核心（纯 std，C ABI 供 Python 调用）"
+
+[lib]
+name = "srr_protocol"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "srr_fake_firmware"
+path = "src/bin/fake_firmware.rs"
+
+[profile.release]
+opt-level = 2
+lto = true

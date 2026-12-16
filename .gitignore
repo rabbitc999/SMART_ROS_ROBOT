@@ -45,6 +45,12 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 
+# ===== ROS 2 / Rust 工作区产物 =====
+ROS2/build/
+ROS2/install/
+ROS2/log/
+ROS2/src/srr_protocol_rs/target/
+
 # ===== LaTeX（文档配图的中间产物）=====
 *.aux
 *.log

@@ -5,14 +5,14 @@
 | 层 | 硬件 / 软件 | 状态 |
 |---|---|---|
 | 下位机 | STM32F407VET6 + 自研 BSP | ✅ 已完成，本仓库主体 |
-| 上位机 | RDK X5 + ROS | ❌ **尚未开始** |
+| 上位机 | RDK X5 + ROS2（Rust 协议核心 + Python 节点） | ✅ **代码已落地，待上机联调** |
 
 下位机侧覆盖底盘闭环、机械臂逆解、传感器采集与 OLED 菜单，
 对上提供 HEX 二进制帧与字符串命令两套协议，接口按 ROS 节点调用设计。
 
-`SMART_ROS_ROBOT` 是**产品名**，本仓库是它的主仓库。下位机固件已落地在 `STM32F4_C30D/`，
-上位机（RDK X5 + ROS2）将来与它并列在仓库顶层，不另开仓库。所以现在克隆下来只有下位机
-这一侧，是**预期状态**，不是内容缺失。
+`SMART_ROS_ROBOT` 是**产品名**，本仓库是它的主仓库。下位机固件在 `STM32F4_C30D/`，
+上位机（RDK X5 + ROS2）现在与它并列在仓库顶层的 `ROS2/`，不另开仓库。
+两侧的代码都已落地；剩下的是在 RDK X5 与实车上联调验收。
 
 ## 实物
 
@@ -31,7 +31,7 @@
 |---|---|
 | 主控 | STM32F407VET6（LQFP100，512 KB Flash / 192 KB SRAM），168 MHz |
 | 板卡 | WHEELTEC L150Pro_C30D (2.0) |
-| 上位机 | RDK X5（规划中，代码尚未编写） |
+| 上位机 | RDK X5（ROS2 工作空间见 `ROS2/`，待上机） |
 | 驱动 | 双路直流减速电机 + 霍尔编码器（TIM2/3/4/5 四路编码器模式） |
 | 执行器 | 5 自由度总线舵机机械臂（底座 / 肩 / 肘 / 腕 / 爪）、双路前照灯、WS2812 尾灯 |
 | 传感 | ICM20948 九轴 IMU、前后两路超声波、电池电压与电位器 ADC、四路按键 |
@@ -100,6 +100,28 @@ adc                       ADC 寄存器体检 + 电压反算
 stat                     收发统计
 ```
 
+### 上位机 ROS2（RDK X5）
+
+```bash
+# Rust 协议核心：单测 + 动态库
+cd ROS2/src/srr_protocol_rs && cargo test && cargo build --release && cd ../../..
+
+# ROS2 工作空间
+source /opt/ros/humble/setup.bash
+cd ROS2 && colcon build --symlink-install && source install/setup.bash
+ros2 launch srr_bringup robot.launch.py port:=/dev/ttyUSB0 use_ekf:=true
+```
+
+无硬件自测（不需要 ROS / 板卡）：
+
+```bash
+cd ROS2/src/srr_serial_bridge
+python -m unittest discover -s test -v             # Rust/Python 双后端一致性
+python -m srr_serial_bridge.protocol_check         # 假固件 9/9 端到端
+```
+
+详见 [`ROS2/README.md`](ROS2/README.md)。
+
 ## 回归测试
 
 ```bash
@@ -119,12 +141,13 @@ python STM32F4_C30D/Project/CMake/cmd_verify.py COM7
 | [`doc/05-arm-kinematics.md`](doc/05-arm-kinematics.md) | 机械臂逆解、可达性判据、工作空间（平台无关） |
 | [`doc/06-oled-ui.md`](doc/06-oled-ui.md) | OLED 界面栅格、字号、反白规则、组件尺寸、各页布局 |
 | [`doc/07-gamepad-control.md`](doc/07-gamepad-control.md) | 手柄遥控操作手册：按键总表、解锁流程、安全边界、故障排查 |
+| [`ROS2/README.md`](ROS2/README.md) | 上位机工作空间：Rust 核心、串口桥接、URDF、导航配置与自测 |
 
 文档按平台分册：文件名里带 `stm32` 的只写下位机（STM32F407）这一层，
 即 `01-stm32-hardware.md`（硬件连接）与 `02-bsp-architecture.md`（BSP 架构）。
 `05-arm-kinematics.md` 是纯运动学推导、`06-oled-ui.md` 是界面样式规范，
 这两份与平台无关（换主控也不用重写），改 UI 前先读 `04`。
-上位机（RDK X5）的文档随该部分开发另外补，暂未编写。
+上位机（RDK X5）的文档在 `ROS2/README.md`。
 
 配图在 `doc/Image/`，原理图在 `doc/Hardware/`。
 
@@ -134,7 +157,10 @@ python STM32F4_C30D/Project/CMake/cmd_verify.py COM7
 SMART_ROS_ROBOT/
 ├── README.md                 本文件
 ├── LICENSE                   MIT 许可证
-├── doc/                      技术文档 + Image/ Hardware/
+├── doc/                      下位机技术文档 + Image/ Hardware/
+├── ROS2/                     上位机 RDK X5 + ROS2 工作空间
+│   ├── src/srr_protocol_rs/  Rust 协议核心（C ABI + 假固件）
+│   └── src/srr_*/            ROS2 功能包：msgs / bridge / description / bringup / navigation
 └── STM32F4_C30D/
     ├── Libraries/            ST HAL + CMSIS（启动汇编在 CMSIS/Startup/）
     ├── Board/System/         基础设施（periph / timer / dwt / fifo / key_sm）
@@ -171,20 +197,17 @@ WS2812 走 PC7 + CYCCNT 软件时序，示波器实测位周期 1.25 µs、0 码
 `cmd_*` 包含，`parser_table.c` 的 12.7 kB 状态表原样躺在 Flash 里。按目标文件归类，
 它加上 `cmd_user_string.o`（29 kB）就是 ROM 的两大块。
 
-### 上位机（RDK X5）—— 尚未开始
+### 上位机（RDK X5）—— 代码已落地，尚未上机
 
-下面这些**都还不存在**，属于后续工作，不要以为仓库里已经有：
+`ROS2/` 下已有完整的 ROS2 工作空间：串口桥接节点（Rust 协议核心 + Python rclpy 节点）、
+自定义消息、URDF / TF、`slam_toolbox` 与 Nav2 参数、可选 EKF。协议直接复用下位机的
+HEX 约定（`doc/02-bsp-architecture.md` §8.5 的帧格式与 52 字节状态帧布局），
+以及 `0x0C` 诊断帧、`0x0E` 周期广播这些现成接口。
 
-- ROS 工作空间与功能包结构
-- 串口桥接节点：把 `0x04` 状态帧解析成话题，把速度指令打包成 `0x05`
-- `urdf` 模型、`robot_state_publisher`、TF 树
-- `diff_drive_controller` 接入，里程计与 `odom` 话题对齐
-- 建图与导航（`slam_toolbox` / `nav2`）、传感器外参标定
-- 视觉管线（RDK X5 的 BPU 推理）
-
-目前能直接被这些节点复用的，只有下位机侧的协议约定
-（见 `doc/02-bsp-architecture.md` §8.5 的帧格式与 52 字节状态帧布局），
-以及 `0x0C` 诊断帧、`0x0E` 周期广播这类现成的接口。
+**尚未做**：RDK X5 实机联调、雷达／IMU 外参标定、建图闭合误差校准里程刻度、
+机械臂与灯光的 ROS 服务封装、视觉管线（BPU 推理）。
+当前验证只到宿主机：Rust 单测 8/8（Windows 与 VMware Ubuntu 双平台）、
+Python 双后端一致性 12/12、假固件端到端 9/9。
 
 ## 编码约定
 
