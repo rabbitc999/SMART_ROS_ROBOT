@@ -15,6 +15,12 @@ static uint8_t s_Stored = 0U;
 /* 结构体尺寸自检：v4 固定 96 字节，等于 24 个 Flash 字（加尾灯 5 字节后涨的） */
 typedef char Param_SizeCheck[(sizeof(Param_T) == 100U) ? 1 : -1];
 
+/**
+  * @brief  计算参数数据的 CRC32 校验值
+  * @param  data 数据缓冲区
+  * @param  length 数据长度
+  * @return CRC32 校验值
+  */
 uint32_t Param_Crc32(const uint8_t *data, uint32_t length)
 {
     uint32_t crc = 0xFFFFFFFFU;
@@ -167,6 +173,10 @@ static uint8_t Param_IsValid(const Param_T *p)
     return 1U;
 }
 
+/**
+  * @brief  从 Flash 载入参数到 RAM
+  * @return 0=成功，非 0=Flash 内容无效
+  */
 uint8_t Param_Load(void)
 {
     const Param_T *pFlash = (const Param_T *)PARAM_FLASH_ADDR;
@@ -182,6 +192,10 @@ uint8_t Param_Load(void)
     return 0U;
 }
 
+/**
+  * @brief  把当前 RAM 参数写入 Flash（擦写期间会停车）
+  * @return 0=成功，非 0=擦写失败
+  */
 uint8_t Param_Save(void)
 {
     FLASH_EraseInitTypeDef eraseInit;
@@ -264,6 +278,10 @@ uint8_t Param_Save(void)
     return 0U;
 }
 
+/**
+  * @brief  初始化参数区：载入 Flash 参数，无效时填充默认值（不写 Flash）
+  * @return 无返回值
+  */
 void Param_Init(void)
 {
     Param_ResetDefaults();
@@ -273,6 +291,10 @@ void Param_Init(void)
     (void)Param_Load();
 }
 
+/**
+  * @brief  把 RAM 中的参数下发到各硬件模块
+  * @return 无返回值
+  */
 void Param_Apply(void)
 {
     uint8_t i;
@@ -309,16 +331,28 @@ void Param_Apply(void)
     Chassis_ReloadCalibration();
 }
 
+/**
+  * @brief  获取当前 RAM 参数的只读指针
+  * @return 指向参数结构体的只读指针
+  */
 const Param_T *Param_Get(void)
 {
     return &s_Param;
 }
 
+/**
+  * @brief  获取当前 RAM 参数的可写指针
+  * @return 指向参数结构体的可写指针
+  */
 Param_T *Param_Working(void)
 {
     return &s_Param;
 }
 
+/**
+  * @brief  判断 Flash 中是否存在有效参数
+  * @return 1=存在有效参数，0=无
+  */
 uint8_t Param_IsStored(void)
 {
     return s_Stored;

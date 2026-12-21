@@ -217,7 +217,11 @@ static uint16_t CMD_StrBeep(uint8_t comX, CmdStringDataPacket_T *packet)
 /* 尾灯模式的中文说明，只用于回显；顺序必须与 RearLightMode_T 一致 */
 static const char *const s_RearModeText[3] = { "常灭", "自动(转向/倒车)", "自定义" };
 
-/* 尾灯当前状态回显，light 与 light rear 都用它 */
+/**
+ * @brief  回显尾灯当前状态（模式/亮度/颜色），light 与 light rear 共用
+ * @param  comX: 串口号
+ * @retval 无
+ */
 static void CMD_PrintRearState(uint8_t comX)
 {
     const Param_T *p = Param_Get();

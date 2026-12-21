@@ -71,6 +71,9 @@ extern "C" {
 #define PAD_LIGHT_STEP_PCT      10U
 #define PAD_LIGHT_STEP_MS       150U
 
+/**
+ * @brief 手柄遥控状态机：无链路 / 空闲 / 已解锁待前推 / 生效
+ */
 /* 遥控状态，供命令与显示使用 */
 typedef enum __AppPadMode_T
 {
@@ -80,16 +83,68 @@ typedef enum __AppPadMode_T
     APP_PAD_MODE_ACTIVE       /* 遥控生效 */
 } AppPadMode_T;
 
+/**
+ * @brief  手柄遥控应用层初始化
+ * @param  无
+ * @retval 无
+ */
 void          AppPad_Init(void);
+/**
+ * @brief  手柄遥控周期任务（普通任务每 20 ms 调用，读快照并翻译动作）
+ * @param  无
+ * @retval 无
+ */
 void          AppPad_Step(void);          /* 普通任务每 20 ms 调用 */
+/**
+ * @brief  读取当前遥控解锁状态
+ * @param  无
+ * @retval 遥控状态枚举
+ */
 AppPadMode_T  AppPad_GetMode(void);
+/**
+ * @brief  遥控是否已生效（ACTIVE 状态）
+ * @param  无
+ * @retval 1 生效；0 未生效
+ */
 uint8_t       AppPad_IsEnabled(void);
+/**
+ * @brief  是否已解锁但要求摇杆先回中位
+ * @param  无
+ * @retval 1 需要回中；0 否
+ */
 uint8_t       AppPad_NeedCenter(void);    /* 1 = 已解锁但要求摇杆先回中 */
+/**
+ * @brief  禁用遥控并回到空闲状态（退出遥控接管）
+ * @param  无
+ * @retval 无
+ */
 void          AppPad_Disable(void);
+/**
+ * @brief  设置遥控的线速度与角速度上限（pad speed 命令调用）
+ * @param  linearMps: 线速度上限 m/s
+ * @param  angularRps: 角速度上限 rad/s
+ * @retval 无
+ */
 void          AppPad_SetSpeedLimit(float linearMps, float angularRps);
+/**
+ * @brief  读取遥控线速度上限
+ * @retval 线速度上限 m/s
+ */
 float         AppPad_GetMaxLinear(void);
+/**
+ * @brief  读取遥控角速度上限
+ * @retval 角速度上限 rad/s
+ */
 float         AppPad_GetMaxAngular(void);
+/**
+ * @brief  读取当前遥控输出的线速度目标
+ * @retval 线速度 m/s
+ */
 float         AppPad_GetTargetLinear(void);
+/**
+ * @brief  读取当前遥控输出的角速度目标
+ * @retval 角速度 rad/s
+ */
 float         AppPad_GetTargetAngular(void);
 
 #ifdef __cplusplus

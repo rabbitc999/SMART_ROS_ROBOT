@@ -14,10 +14,37 @@ extern "C" {
  */
 #define WS2812_PIXEL_NUM 2U
 
+/**
+  * @brief  初始化 WS2812 数据引脚
+  * @return 无返回值
+  */
 void WS2812_Init(void);
+/**
+  * @brief  设置单个 LED 的颜色（缓存到显存）
+  * @param  index LED 序号
+  * @param  r 红色分量
+  * @param  g 绿色分量
+  * @param  b 蓝色分量
+  * @return 无返回值
+  */
 void WS2812_SetPixel(uint8_t index, uint8_t r, uint8_t g, uint8_t b);
+/**
+  * @brief  用 DWT 忙等把所有 LED 颜色发送出去（关中断）
+  * @return 无返回值
+  */
 void WS2812_WriteAll(void);
+/**
+  * @brief  清空 LED 显存（全部熄灭）
+  * @return 无返回值
+  */
 void WS2812_Clear(void);
+/**
+  * @brief  把所有 LED 设为同一颜色
+  * @param  r 红色分量
+  * @param  g 绿色分量
+  * @param  b 蓝色分量
+  * @return 无返回值
+  */
 void WS2812_SetAll(uint8_t r, uint8_t g, uint8_t b);
 
 #ifdef __cplusplus

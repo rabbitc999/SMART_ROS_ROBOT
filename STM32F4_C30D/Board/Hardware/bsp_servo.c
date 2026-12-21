@@ -294,6 +294,7 @@ void Servo_SetGripper(uint8_t percent, uint16_t timeMs)
         percent = SERVO_GRIPPER_PERCENT_MAX;
     }
 
+// 开合百分比线性映射到脉宽：先乘后除，避免整数除法先把比例截成 0
     pulseUs = SERVO_PULSE_MIN + (uint16_t)(SERVO_PULSE_RANGE * percent / 100U);
     Servo_SendCommand(Servo_GetId(SERVO_GRIPPER), pulseUs, timeMs);
 }

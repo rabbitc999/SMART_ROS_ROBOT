@@ -35,6 +35,7 @@ static void Battery_AdcCalibrate(void)
     uint32_t guard;
 
     /* 1. 复位校准寄存器 */
+// 软件看门上限：ADC 时钟未开时防止校准等待死循环挂住整机
     guard = 0x000FFFFFUL;
     ADC1->CR2 |= BSP_ADC_CR2_RSTCAL;
     while (((ADC1->CR2 & BSP_ADC_CR2_RSTCAL) != 0UL) && (guard > 0UL))
@@ -64,6 +65,7 @@ static void Battery_VrefintDelay(void)
 {
     volatile uint32_t i;
 
+// 空转约 0.2ms @168MHz：等 VREFINT 建立，不能用 HAL_Delay（SysTick 可能未起）
     for (i = 0U; i < 12000U; i++)
     {
         /* 空转 ~0.2ms @168MHz，远大于 3us 的建立时间 */
@@ -200,6 +202,7 @@ uint16_t Battery_UpdateVdda(void)
         return s_VddaMv;
     }
 
+// 出厂校准值只有低 12 位有效，高 4 位保留位须屏蔽
     cal = (uint32_t)(*BATTERY_VREFINT_CAL_ADDR) & 0x0FFFU;
     if ((cal < 200U) || (cal > 4000U))
     {
@@ -217,6 +220,10 @@ uint16_t Battery_UpdateVdda(void)
     return s_VddaMv;
 }
 
+/**
+  * @brief  获取缓存的 VDDA 电压
+  * @return VDDA 电压，单位 mV
+  */
 uint16_t Battery_GetVddaMv(void)
 {
     return s_VddaMv;
@@ -262,6 +269,10 @@ void Battery_SetRevise(float revise)
     s_Revise = revise;
 }
 
+/**
+  * @brief  获取当前电压修正系数
+  * @return 当前修正系数
+  */
 float Battery_GetRevise(void)
 {
     return s_Revise;

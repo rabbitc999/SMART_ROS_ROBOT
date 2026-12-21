@@ -24,6 +24,9 @@ extern "C" {
 #define CAN_BAUDRATE_500K  500000U
 
 /* CAN 接收报文结构 */
+/**
+  * @brief  CAN 接收报文结构
+  */
 typedef struct __CanRxMessage_T
 {
     uint32_t id;        /* 标准/扩展 ID */
@@ -32,9 +35,29 @@ typedef struct __CanRxMessage_T
     uint8_t isExtended; /* 1-扩展帧，0-标准帧 */
 } CanRxMessage_T;
 
+/**
+  * @brief  初始化 CAN 控制器（500 kbps 与接收过滤器）
+  * @return 无返回值
+  */
 void CAN_Init(void);
+/**
+  * @brief  发送一帧 CAN 报文
+  * @param  id 报文 ID
+  * @param  data 数据缓冲区
+  * @param  length 有效数据长度
+  * @return 0=成功，非 0=发送失败
+  */
 uint8_t CAN_SendMessage(uint32_t id, uint8_t *data, uint8_t length);
+/**
+  * @brief  读取一帧待处理的 CAN 报文
+  * @param  message 输出：接收到的报文
+  * @return 1=读到报文，0=无报文
+  */
 uint8_t CAN_ReadMessage(CanRxMessage_T *message);
+/**
+  * @brief  判断是否有待读取的 CAN 报文
+  * @return 1=有报文，0=无
+  */
 uint8_t CAN_IsMessagePending(void);
 
 #ifdef __cplusplus

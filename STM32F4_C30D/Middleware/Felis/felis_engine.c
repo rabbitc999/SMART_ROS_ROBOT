@@ -42,6 +42,11 @@ typedef struct
 
 /* FNV-1a over the variable name. A 32-bit bucket filter lets UserVarIndex
  * skip strcmp for all but the one slot whose hash matches. */
+/**
+ * @brief  FNV-1a 变量名哈希，用于变量表的开放寻址查找
+ * @param  name: 变量名（含 $ 前缀）
+ * @retval 32 位哈希值
+ */
 static uint32_t VarHash(const char *name)
 {
     uint32_t h = 2166136261u;
@@ -197,6 +202,12 @@ static int UserVarEnsure(Context_T *ctx, const char *name)
 
 /* Variable reader callback for the expression evaluator. Uses the active
  * context set before each statement's expression evaluation. */
+/**
+ * @brief  变量读取回调：按名字解析 $变量/系统变量/字典下标，供表达式求值
+ * @param  name: 变量名（如 $x、$?、$sensor["us0"]）
+ * @param  out: 输出值
+ * @retval 0 找到；-1 无活动上下文或变量不存在
+ */
 static int VarReader(const char *name, FelisValueData_T *out)
 {
     Context_T *ctx = s_ActiveCtx;
@@ -247,6 +258,15 @@ static int IsIdentChar(char c)
 
 /** Find the index of the char matching open, honoring quotes+nesting.
  *  s[start] must be the opening char. Returns -1 if not found. */
+/**
+ * @brief  查找与 s[start] 处开括号匹配的闭括号下标，支持引号与嵌套
+ * @note   s[start] 必须是开括号；未找到返回 -1。
+ * @param  s 待扫描字符串
+ * @param  start 起始位置
+ * @param  open 开括号字符
+ * @param  close 闭括号字符
+ * @retval 匹配的闭括号下标；未找到返回 -1
+ */
 static int FindMatching(const char *s, int start, char open, char close)
 {
     int depth = 0;
@@ -277,6 +297,13 @@ static int FindMatching(const char *s, int start, char open, char close)
 }
 
 /** Locate first '{' at/after from and return its matching '}' index. */
+/**
+ * @brief  从 from 起查找第一个 '{' 并返回其匹配的 '}' 下标
+ * @param  s 待扫描字符串
+ * @param  from 起始位置
+ * @param  pOpen 输出开括号下标可为 NULL
+ * @retval 匹配的 '}' 下标；未找到返回 -1
+ */
 static int FindBlock(const char *s, int from, int *pOpen)
 {
     int i = from;
@@ -306,6 +333,14 @@ static int FindBlock(const char *s, int from, int *pOpen)
 }
 
 /** Trim leading/trailing whitespace into out. */
+/**
+ * @brief  去除字符串首尾空白后拷贝到输出缓冲，并保证以 '\0' 结尾
+ * @param  s 源字符串
+ * @param  len 有效长度
+ * @param  out 输出缓冲
+ * @param  cap 输出容量
+ * @retval 无
+ */
 static void TrimCopy(const char *s, int len, char *out, size_t cap)
 {
     int a = 0, b = len - 1;
@@ -347,6 +382,12 @@ static void ValueToString(const FLVal_T *v, char *buf, size_t cap)
 }
 
 /** Evaluate an expression string with the active context. */
+/**
+ * @brief  用当前活动上下文求值表达式字符串
+ * @param  expr 表达式文本
+ * @param  out 输出求值结果
+ * @retval 0 成功；-1 表达式错误
+ */
 static int EvalExpr(const char *expr, FelisValueData_T *out)
 {
     int err = 0, r;
@@ -359,6 +400,14 @@ static int EvalExpr(const char *expr, FelisValueData_T *out)
 /** Evaluate a precompiled expression when available, else parse dynamically.
  *  bc is NULL or a compiled ExprCode_T with count >= 0. With FL_USE_EXPR_BC
  *  disabled this always parses dynamically. */
+/**
+ * @brief  优先执行预编译表达式字节码，否则动态解析表达式
+ * @note   当 FL_USE_EXPR_BC 关闭时总是动态解析。
+ * @param  bc 预编译字节码或 NULL
+ * @param  expr 表达式文本
+ * @param  out 输出结果
+ * @retval 0 成功；-1 失败
+ */
 static int EvalExprBc(const ExprCode_T *bc, const char *expr, FelisValueData_T *out)
 {
 #if FL_USE_EXPR_BC
@@ -385,6 +434,15 @@ static int ExprTruthy(const FelisValueData_T *v)
 }
 
 /** Apply a printf-like format spec to a value into out (used by {expr:fmt}). */
+/**
+ * @brief  按格式说明把值转换为字符串
+ * @note   末尾为 's' 或值为字符串/数组时直接取字符串表示。
+ * @param  v 输入值
+ * @param  fmt 格式串
+ * @param  out 输出缓冲
+ * @param  cap 输出容量
+ * @retval 无
+ */
 static void FormatValue(const FelisValueData_T *v, const char *fmt, char *out, size_t cap)
 {
     char spec[16];
@@ -421,6 +479,16 @@ static void FormatValue(const FelisValueData_T *v, const char *fmt, char *out, s
 
 /** Expand a {expr[:fmt]} interpolation at s[pos] (s[pos]=='{'), append to
  *  out. Returns index just after the closing '}' or -1 on error. */
+/**
+ * @brief  展开单个 ${expr[:fmt]} 插值，把结果写入输出缓冲
+ * @param  ctx 执行上下文
+ * @param  s 源字符串
+ * @param  pos '${' 的起始位置
+ * @param  out 输出缓冲
+ * @param  cap 输出容量
+ * @param  pLen 输出实际写入长度
+ * @retval 0 成功；-1 语法错误
+ */
 static int ExpandOneInterp(Context_T *ctx, const char *s, int pos,
                            char *out, size_t cap, size_t *pLen)
 {
@@ -552,6 +620,13 @@ static int ExpandOneCmdSubst(Context_T *ctx, const char *s, int pos,
  *  group is passed through verbatim to the expression parser instead of being
  *  consumed as a command substitution. Returns the index just after the
  *  matching '}' when it is a dict, otherwise -1. */
+/**
+ * @brief  判断 pos 处是否为合法字典字面量并返回其结束下标
+ * @note   键必须是字符串，且至少含一个冒号。
+ * @param  s 源字符串
+ * @param  pos 起始位置
+ * @retval 结束下标；非字典或非法返回 -1
+ */
 static int DictLiteralEnd(const char *s, int pos)
 {
     int rb = FindMatching(s, pos, '{', '}');
@@ -581,6 +656,15 @@ static int DictLiteralEnd(const char *s, int pos)
  *  quotes) and interpolations {expr} (inside double quotes) with literals,
  *  and expands $var references. The result is a pure expression string
  *  suitable for Felis_Eval. Iterative, single pass, bounded by cap. */
+/**
+ * @brief  展开文本中的插值与命令替换，支持引号与转义
+ * @note   无特殊字符时走快速路径直接拷贝；$name 引用保留给解析器。
+ * @param  ctx 执行上下文
+ * @param  text 源文本
+ * @param  out 输出缓冲
+ * @param  cap 输出容量
+ * @retval 无
+ */
 static void ExpandExpression(Context_T *ctx, const char *text,
                              char *out, size_t cap)
 {
@@ -674,6 +758,14 @@ static void ExpandExpression(Context_T *ctx, const char *text,
 }
 
 /** Expand variables + {expr[:fmt]} interpolations inside a command word. */
+/**
+ * @brief  展开单个单词：处理转义字符（\r\n\t）与插值
+ * @param  ctx 执行上下文
+ * @param  word 源单词
+ * @param  out 输出缓冲
+ * @param  cap 输出容量
+ * @retval 无
+ */
 static void ExpandWord(Context_T *ctx, const char *word,
                        char *out, size_t cap)
 {
@@ -741,6 +833,14 @@ static void ExpandWord(Context_T *ctx, const char *word,
 /* ------------------------------------------------------------------ */
 
 /** Parse words from p into argv buffer; handles quotes and escapes. */
+/**
+ * @brief  把命令行按空白与引号切分为单词数组，处理转义
+ * @param  ctx 执行上下文
+ * @param  p 命令文本
+ * @param  words 输出单词数组
+ * @param  maxWords 最大单词数
+ * @retval 实际解析出的单词数
+ */
 static int ParseWords(Context_T *ctx, const char *p, char words[][128],
                       int maxWords)
 {
@@ -780,6 +880,13 @@ static int ParseWords(Context_T *ctx, const char *p, char words[][128],
 }
 
 /** Builtin echo. */
+/**
+ * @brief  echo 命令实现：输出参数，支持 -n（不换行）与 --stderr
+ * @param  comX 串口号
+ * @param  argc 参数个数
+ * @param  argv 参数列表
+ * @retval 0 成功
+ */
 static int CmdEcho(uint16_t comX, int argc, char **argv)
 {
     int i;
@@ -821,8 +928,20 @@ static int CmdEcho(uint16_t comX, int argc, char **argv)
  * pointers into it can rebuild them before the next tick writes through them. */
 static void (*s_ResetCb)(void) = NULL;
 
+/**
+ * @brief  注册内存池重置回调（gc reset 作废池内对象后调用，重建长期持有的指针）
+ * @param  cb: 回调函数指针
+ * @retval 无
+ */
 void FL_SetResetCallback(void (*cb)(void)) { s_ResetCb = cb; }
 
+/**
+ * @brief  gc 命令实现：清理变量/函数或重置整个内存池
+ * @param  comX: 串口号
+ * @param  argc: 参数个数
+ * @param  argv: 参数列表（stat/reset 等子命令）
+ * @retval 0 成功
+ */
 static int CmdGc(uint16_t comX, int argc, char **argv)
 {
     Context_T *ctx;
@@ -971,6 +1090,14 @@ static int CmdGc(uint16_t comX, int argc, char **argv)
 }
 
 /** Store captured text into a redirection target. */
+/**
+ * @brief  把命令输出存放到重定向目标（$stdio/$stderr 或用户变量）
+ * @param  ctx 执行上下文
+ * @param  target 目标名
+ * @param  data 数据
+ * @param  len 数据长度
+ * @retval 无
+ */
 static void StoreRedirect(Context_T *ctx, const char *target,
                           const char *data, uint32_t len)
 {
@@ -1018,6 +1145,12 @@ static void StoreRedirect(Context_T *ctx, const char *target,
 
 /** Split a command line at a top-level redirection operator. Returns the
  *  index of the operator start, or -1. Sets opLen (1 for '>',2 for '2>'/'&>'). */
+/**
+ * @brief  查找命令行中的输出重定向操作符（> >> 2> 等）
+ * @param  line 命令行
+ * @param  opLen 输出操作符长度
+ * @retval 操作符位置；未找到返回 -1
+ */
 static int FindRedirect(const char *line, int *opLen)
 {
     int i = 0;
@@ -1044,6 +1177,11 @@ static int FindRedirect(const char *line, int *opLen)
 }
 
 /** Split at a top-level '|' (pipe). Returns index or -1. */
+/**
+ * @brief  查找命令行中位于引号外的管道符 '|' 的位置
+ * @param  line 命令行
+ * @retval 管道符位置；未找到返回 -1
+ */
 static int FindPipe(const char *line)
 {
     int i = 0;
@@ -1069,6 +1207,15 @@ static int FindPipe(const char *line)
 /** Execute one command segment: parse redirect, run handler. Output is
  *  captured internally and either stored to a redirect target, returned in
  *  capOut (pipe / command substitution), or replayed to stdout. */
+/**
+ * @brief  执行管道中的单个命令段，处理重定向与输出捕获
+ * @param  ctx 执行上下文
+ * @param  seg 命令段
+ * @param  extraArg 追加参数
+ * @param  capOut 输出捕获缓冲
+ * @param  capCap 捕获容量
+ * @retval 命令返回码
+ */
 static int ExecOneSeg(Context_T *ctx, const char *seg, const char *extraArg,
                       char *capOut, size_t capCap)
 {
@@ -1144,6 +1291,14 @@ static int ExecOneSeg(Context_T *ctx, const char *seg, const char *extraArg,
 }
 
 /** Execute a full command line: pipeline then single segment. */
+/**
+ * @brief  执行整条命令行，支持管道分段与顺序执行
+ * @param  ctx 执行上下文
+ * @param  line 命令行
+ * @param  capOut 输出捕获缓冲
+ * @param  capCap 捕获容量
+ * @retval 命令返回码
+ */
 static int ExecCommandLine(Context_T *ctx, const char *line,
                            char *capOut, size_t capCap)
 {
@@ -1197,6 +1352,13 @@ static int ExecCommandLine(Context_T *ctx, const char *line,
 
 /* Store one evaluated value into a simple $name variable; used by
  * multi-value return unpacking. */
+/**
+ * @brief  把单个值赋给指定变量（用于多值解包），拒绝系统只读变量
+ * @param  ctx: 执行上下文
+ * @param  name: 目标变量名
+ * @param  val: 源值
+ * @retval 0 成功；-1 目标非法
+ */
 static int AssignSingleFromVal(Context_T *ctx, const char *name, const FLVal_T *val)
 {
     int idx;
@@ -1217,6 +1379,11 @@ static int AssignSingleFromVal(Context_T *ctx, const char *name, const FLVal_T *
 }
 
 /* True when lhs is a comma list of plain $names at top level. */
+/**
+ * @brief  判断赋值左值是否为多值解包形式（逗号分隔的括号列表）
+ * @param  lhs: 左值文本
+ * @retval 1 是多值；0 单值
+ */
 static int IsMultiLhs(const char *lhs)
 {
     int i, depth = 0, quote = 0;
@@ -1592,6 +1759,12 @@ static CompilerStore_T s_CompilerStore[FL_COMPILER_SLOTS];
 /* ---- text-pool accessors for Inst_T.text offsets ---- */
 
 /** Read an instruction text. Never NULL; offset 0 is the empty string. */
+/**
+ * @brief  取得指令所引用文本在编译器文本池中的指针
+ * @param  c 编译器
+ * @param  ins 指令
+ * @retval 文本指针；无效返回空串
+ */
 static const char *CInsText(const Compiler_T *c, const Inst_T *ins)
 {
     if (c == NULL || c->pool == NULL || ins == NULL || ins->text >= c->poolUsed)
@@ -1604,6 +1777,14 @@ static const char *CInsText(const Compiler_T *c, const Inst_T *ins)
 /** Copy text into the pool and point the instruction at it.
  *  Returns 0 on success, -1 when the pool is exhausted (the statement did not
  *  fit), which CEmit turns into a compile error instead of truncating it. */
+/**
+ * @brief  把文本拷贝进编译器文本池并让指令指向它
+ * @note   池空间不足时返回 -1（由 CEmit 转为编译错误，绝不截断）。
+ * @param  c 编译器
+ * @param  ins 指令
+ * @param  text 文本
+ * @retval 0 成功；-1 池已满
+ */
 static int CSetText(Compiler_T *c, Inst_T *ins, const char *text)
 {
     size_t len;
@@ -1632,6 +1813,10 @@ static int CSetText(Compiler_T *c, Inst_T *ins, const char *text)
  * chain); the caller then reports an error instead of silently misbehaving. */
 static void CompilerFree(Compiler_T *c);
 
+/**
+ * @brief  从编译器槽位数组中申请一个空闲槽
+ * @retval 编译器指针；全部占用返回 NULL
+ */
 static Compiler_T *CompilerAcquire(void)
 
 {
@@ -1649,12 +1834,22 @@ static Compiler_T *CompilerAcquire(void)
 }
 
 /** Release a slot taken by CompilerAcquire (frees its resources first). */
+/**
+ * @brief  释放编译器槽位及其存储
+ * @param  c 编译器指针
+ * @retval 无
+ */
 static void CompilerRelease(Compiler_T *c)
 {
     if (c == NULL) return;
     CompilerFree(c);
 }
 
+/**
+ * @brief  初始化编译器槽：清零状态、绑定代码/帧/文本池并标记占用
+ * @param  c 编译器指针
+ * @retval 0 成功；-1 无空闲槽
+ */
 static int CompilerInit(Compiler_T *c)
 {
     int i;
@@ -1713,6 +1908,11 @@ static int CompilerInit(Compiler_T *c)
 }
 
 /* Release the backing slot found by CompilerInit. */
+/**
+ * @brief  释放编译器槽位持有的存储（区分池分配与静态分配两条路径）
+ * @param  c: 编译器槽指针
+ * @retval 无
+ */
 static void CompilerReleaseStore(Compiler_T *c)
 {
     int i;
@@ -1793,6 +1993,13 @@ static int CEmit(Compiler_T *c, uint8_t op, uint8_t sub, int a,
 }
 
 /** Read one statement from the top frame into stmt (skipping separators). */
+/**
+ * @brief  从帧源码当前位置提取下一条完整语句（跳过空白与分号，处理嵌套）
+ * @param  fr 帧
+ * @param  stmt 输出语句缓冲
+ * @param  cap 缓冲容量
+ * @retval 1 取到语句；0 源码结束
+ */
 static int NextStatement(CFrame_T *fr, char *stmt, int cap)
 {
     const char *p = fr->src + fr->pos;
@@ -1832,6 +2039,14 @@ static int NextStatement(CFrame_T *fr, char *stmt, int cap)
 
 /** Identify assignment operator in a statement. Returns 0 none, 1 :=,
  *  2 += ... 7 |= . Sets pLhsEnd to index after lvalue and pExpr to expr start. */
+/**
+ * @brief  解析赋值语句，定位左值结束与表达式起点
+ * @note   支持 $name 与 $name[expr] 形式。
+ * @param  stmt 语句
+ * @param  pLhsEnd 输出左值结束位置
+ * @param  pExpr 输出表达式起点
+ * @retval 赋值操作编码（非 0）；非赋值返回 0
+ */
 static int ParseAssign(const char *stmt, int *pLhsEnd, int *pExpr)
 {
     int i = 0;
@@ -1891,6 +2106,11 @@ static int ParseAssign(const char *stmt, int *pLhsEnd, int *pExpr)
 /** Detect an expression statement (method call or function call) that should
  *  be evaluated for side effects instead of run as a command. A method call
  *  looks like $x.name(...); a function call is ident(...). */
+/**
+ * @brief  判断语句是否为表达式语句（如 $v.f(...) 或函数调用）
+ * @param  stmt 语句
+ * @retval 1 是表达式语句；0 否
+ */
 static int IsExprStatement(const char *stmt)
 {
     const char *p = stmt;
@@ -1917,6 +2137,11 @@ static int IsExprStatement(const char *stmt)
 }
 
 /** Initialize a compiler frame: -1 is the "empty" sentinel for patch heads. */
+/**
+ * @brief  初始化控制流帧：清零并把所有跳转链头置为 -1
+ * @param  fr 帧指针
+ * @retval 无
+ */
 static void InitFrame(CFrame_T *fr)
 {
     memset(fr, 0, sizeof(*fr));
@@ -1929,6 +2154,13 @@ static void InitFrame(CFrame_T *fr)
 }
 
 /** Patch all pending break/continue jumps in a frame. */
+/**
+ * @brief  回填帧中所有待定的 break/continue 跳转目标
+ * @param  c 编译器
+ * @param  fr 帧
+ * @param  endPc 循环结束 PC
+ * @retval 无
+ */
 static void PatchLoops(Compiler_T *c, CFrame_T *fr, int endPc)
 {
     int i = fr->breakHead;
@@ -1948,6 +2180,11 @@ static void PatchLoops(Compiler_T *c, CFrame_T *fr, int endPc)
 }
 
 /** Finalize a frame as it is popped. May push a new frame (else block). */
+/**
+ * @brief  收尾当前控制流帧：按类型回填跳转、编译 else 分支等
+ * @param  c 编译器
+ * @retval 无
+ */
 static void FinalizeFrame(Compiler_T *c)
 {
     CFrame_T *fr = &c->frames[c->sp];
@@ -2004,6 +2241,14 @@ static void FinalizeFrame(Compiler_T *c)
 }
 
 /** Split for(...) header into init/cond/step. */
+/**
+ * @brief  按引号外的分号把 for 头部拆分为 init/cond/step 三段
+ * @param  hdr for 头部文本
+ * @param  initOut 输出 init
+ * @param  condOut 输出 cond
+ * @param  stepOut 输出 step
+ * @retval 无
+ */
 static void SplitForHeader(const char *hdr, char initOut[128],
                            char condOut[128], char stepOut[128])
 {
@@ -2032,9 +2277,25 @@ static void SplitForHeader(const char *hdr, char initOut[128],
 }
 
 /* forward: fill a for-frame's step clause without emitting code */
+/**
+ * @brief  把 for 的 init/step 子句解析成赋值操作码存入帧
+ * @param  text: 子句文本
+ * @param  pOp: 输出操作码
+ * @param  pLhs: 输出左值缓冲
+ * @param  pExpr: 输出表达式缓冲
+ * @retval 无
+ */
 static void EmitClauseToFrame(const char *text, int *pOp, char *pLhs, char *pExpr);
 
 /** Emit an init/step clause: assignment if it parses, else bare eval. */
+/**
+ * @brief  编译 for 的 init/step 子句：能解析为赋值则发赋值操作码，否则发求值
+ * @param  c 编译器
+ * @param  text 子句文本
+ * @param  pOp 输出操作码
+ * @param  pLhs 输出左值
+ * @retval 0 成功；-1 子句为空
+ */
 static int EmitClause(Compiler_T *c, const char *text, int *pOp, char *pLhs)
 {
     int lhsEnd = 0, expr = 0;
@@ -2077,6 +2338,14 @@ static int ModIsIdent(char c)
 }
 
 /* Prefix every top-level `func NAME` in src with "prefix." into dst. */
+/**
+ * @brief  把源码中 func 定义的函数名改写为模块点分前缀名
+ * @param  src 源文本
+ * @param  dst 输出缓冲
+ * @param  cap 输出容量
+ * @param  prefix 模块前缀
+ * @retval 0 成功；-1 溢出
+ */
 static int ModPrefixFuncs(const char *src, char *dst, size_t cap, const char *prefix)
 {
     size_t o = 0;
@@ -2127,6 +2396,14 @@ static int ModPrefixFuncs(const char *src, char *dst, size_t cap, const char *pr
  * Recurses for nested modules with a hard depth limit. Each recursion level
  * writes into its own buffer; prefixing stages through FL_MOD_TMP so no two
  * src/dst operands ever alias. */
+/**
+ * @brief  展开源码中的 module 语法为点分名（受深度限制防止无限递归）
+ * @param  src: 源文本
+ * @param  dst: 输出缓冲
+ * @param  cap: 输出容量
+ * @param  depth: 当前递归深度
+ * @retval 0 成功；-1 溢出或超深
+ */
 static int ModExpand(const char *src, char *dst, size_t cap, int depth)
 {
     const char *p = src;
@@ -2182,6 +2459,12 @@ static int ModExpand(const char *src, char *dst, size_t cap, int depth)
 }
 
 /** Compile a program into bytecode. Returns 0 on OK. */
+/**
+ * @brief  编译脚本：先展开 module 语法，再逐条语句编译为字节码
+ * @param  program 脚本源码
+ * @param  c 编译器
+ * @retval 0 成功；-1 编译错误
+ */
 static int Compile(const char *program, Compiler_T *c)
 {
     char stmt[300];
@@ -2584,6 +2867,14 @@ static int Compile(const char *program, Compiler_T *c)
 }
 
 /* helper used by Compile: fill a frame's step clause without emitting code */
+/**
+ * @brief  把 for 子句解析结果填入帧缓冲（不立即发射字节码）
+ * @param  text 子句文本
+ * @param  pOp 输出操作码
+ * @param  pLhs 输出左值
+ * @param  pExpr 输出表达式
+ * @retval 无
+ */
 static void EmitClauseToFrame(const char *text, int *pOp, char *pLhs, char *pExpr)
 {
     int lhsEnd = 0, expr = 0;
@@ -2611,6 +2902,13 @@ static int RegisterTimer(Context_T *ctx, int periodic, const char *payload);
 
 /** Evaluate a comma-separated expression list at top level into a tuple.
  *  Used by multi-value return. A single expression returns a plain value. */
+/**
+ * @brief  求值逗号分隔的多表达式，组装为元组值
+ * @param  ctx 执行上下文
+ * @param  text 表达式文本
+ * @param  out 输出元组值
+ * @retval 0 成功；-1 失败
+ */
 static int EvalMultiExpr(Context_T *ctx, const char *text, FLVal_T *out)
 {
     char expanded[512];
@@ -2706,11 +3004,23 @@ void FL_SetExecLimit(uint32_t limit)
     s_BudgetLimit = limit;
 }
 
+/**
+ * @brief  获取单次执行的指令预算上限
+ * @retval 指令预算上限
+ */
 uint32_t FL_GetExecLimit(void)
 {
     return s_BudgetLimit;
 }
 
+/**
+ * @brief  执行编译后的字节码：设置活动上下文、初始化指令预算并逐条执行
+ * @note   嵌套调用共享同一预算，防止死循环耗尽。
+ * @param  ctx 执行上下文
+ * @param  c 编译器
+ * @param  pRet 输出返回值
+ * @retval 0 成功；非 0 错误码
+ */
 static int RunCode(Context_T *ctx, Compiler_T *c, FLVal_T *pRet)
 {
     int pc = 0;
@@ -2961,6 +3271,11 @@ static int RegisterTimer(Context_T *ctx, int periodic, const char *payload)
  * builtin constructors and user-defined functions. Nesting is bounded by
  * FL_CALL_MAX; each level uses a compiled bytecode frame, never C recursion
  * through the parser (the parser itself is table driven). */
+/**
+ * @brief  查询用户函数表中是否存在指定名字的函数
+ * @param  name: 函数名
+ * @retval 1 存在；0 不存在
+ */
 static int FuncExists(const char *name)
 {
     int i;
@@ -2971,6 +3286,11 @@ static int FuncExists(const char *name)
 }
 
 /* Called by the `?` postfix: record the error and request propagation. */
+/**
+ * @brief  错误汇聚回调（供 ? 后缀调用）：记录错误并请求向上传播
+ * @param  err: 错误值
+ * @retval 无
+ */
 static void ErrorSink(const FLVal_T *err)
 {
     Context_T *ctx = s_ActiveCtx;
@@ -3016,6 +3336,12 @@ static void VarSnapshotTake(Context_T *ctx, VarSnapshot_T *snap)
  * it would only churn the name table. */
 /* True when slot `i` was declared `global` by the running function body, in
  * which case the rollback must leave it alone. */
+/**
+ * @brief  判断变量槽 i 是否在本层被 global 声明（豁免返回时回滚）
+ * @param  ctx: 执行上下文
+ * @param  i: 变量槽下标
+ * @retval 1 是全局声明；0 否
+ */
 static int VarIsDeclaredGlobal(const Context_T *ctx, int i)
 {
     int k;
@@ -3030,6 +3356,12 @@ static int VarIsDeclaredGlobal(const Context_T *ctx, int i)
     return 0;
 }
 
+/**
+ * @brief  函数返回时恢复变量快照（global 声明的变量穿透写回调用者）
+ * @param  ctx: 执行上下文
+ * @param  snap: 进入函数时保存的快照
+ * @retval 无
+ */
 static void VarSnapshotRestore(Context_T *ctx, VarSnapshot_T *snap)
 {
     int i;
@@ -3066,6 +3398,12 @@ static void VarSnapshotRestore(Context_T *ctx, VarSnapshot_T *snap)
  * call path (depth limit, body failure) where there is no expression result to
  * carry an error code. `propagate` is deliberately left alone: the caller gets
  * -1 from the call and decides, rather than having statements skipped. */
+/**
+ * @brief  设置用户函数调用的错误状态与错误信息
+ * @param  ctx: 执行上下文
+ * @param  msg: 错误文本
+ * @retval 无
+ */
 static void CallHandlerSetError(Context_T *ctx, const char *msg)
 {
     FLVal_T v;
@@ -3085,6 +3423,15 @@ static void CallHandlerSetError(Context_T *ctx, const char *msg)
 }
 
 
+/**
+ * @brief  函数调用分发：内置函数、用户函数（含一层嵌套）统一入口
+ * @param  name: 函数名
+ * @param  args: 实参数组
+ * @param  argc: 实参个数
+ * @param  out: 返回值
+ * @retval 0 成功；负数失败
+ * @note   用户函数执行时需再次编译函数体，受编译器槽位限制不支持递归。
+ */
 static int CallHandler(const char *name, FLVal_T *args, int argc, FLVal_T *out)
 {
     Context_T *ctx = s_ActiveCtx;
@@ -3472,6 +3819,13 @@ int FL_RegisterCommand(const char *name, ShCommandFunc_T func)
 /* System variables share one namespace with user variables. A value set by
  * the application is seeded into every channel's variable table so scripts on
  * any channel can read it. Scripts may still overwrite it like any variable. */
+/**
+ * @brief  确保变量名带 $ 前缀（没有则补上）
+ * @param  dst: 输出缓冲
+ * @param  cap: 缓冲容量
+ * @param  name: 输入名字
+ * @retval 无
+ */
 static void EnsureDollarName(char *dst, size_t cap, const char *name)
 {
     if (name == NULL) { dst[0] = '\0'; return; }
@@ -3921,6 +4275,11 @@ int FL_Execute(uint16_t comX, const char *program)
 }
 
 /** Count block-brace delta on one input line (skip quotes). */
+/**
+ * @brief  统计一行文本中花括号的净增量（忽略引号内与转义字符）
+ * @param  line 文本行
+ * @retval 花括号净增量（开为正、闭为负）
+ */
 static int CountBraceDelta(const char *line)
 {
     int d = 0;

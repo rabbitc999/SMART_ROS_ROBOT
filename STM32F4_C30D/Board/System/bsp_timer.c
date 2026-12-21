@@ -26,6 +26,10 @@ static uint64_t s_TimeBaseTicks;
   */
 static TIM_HandleTypeDef s_TickTim;
 
+/**
+  * @brief  初始化 1 ms 调度节拍定时器 TIM7
+  * @return 无返回值
+  */
 void Timer_TickInit(void)
 {
     uint32_t timClock = SystemCoreClock / 2U;   /* APB1 定时器时钟，F407 上为 84MHz */
@@ -57,6 +61,10 @@ void Timer_TickInit(void)
     __HAL_TIM_ENABLE_IT(&s_TickTim, TIM_IT_UPDATE);
 }
 
+/**
+  * @brief  初始化定时器与微秒时基（CYCCNT）
+  * @return 无返回值
+  */
 void Timer_Init(void)
 {
     s_TimeBaseMs = 0U;
@@ -77,6 +85,7 @@ uint32_t Timer_GetDiffTick(uint32_t startTick, uint32_t endTick)
     }
 
     /* 溢出情况：diff = (0xFFFFFFFF - startTick + 1) + endTick */
+// 32 位 tick 回绕：拆成“到溢出”+“溢出后”两段相加，无符号减法天然处理回绕
     return (0xFFFFFFFFU - startTick + 1U) + endTick;
 }
 

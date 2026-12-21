@@ -25,6 +25,9 @@ extern "C" {
 #endif
 
 /* 电机选择枚举，与 H743 工程保持一致 */
+/**
+  * @brief  电机选择枚举，对应 A/B/C/D 四路
+  */
 typedef enum __MotorSelect_T
 {
     MOTOR_A,
@@ -35,6 +38,9 @@ typedef enum __MotorSelect_T
 } MotorSelect_T;
 
 /* 电机控制模式枚举，与 H743 工程保持一致 */
+/**
+  * @brief  电机驱动模式枚举（单输入 / 双输入）
+  */
 typedef enum __MotorMode_T
 {
     MOTOR_MODE_UNIPOLAR_NO_EN,   /* 单极性，无使能脚（DIR + PWM） */
@@ -45,14 +51,60 @@ typedef enum __MotorMode_T
 
 extern uint8_t g_MotorEnableFlag;
 
+/**
+  * @brief  初始化电机驱动：方向引脚与 PWM 定时器
+  * @return 无返回值
+  */
 void Motor_Init(void);
+/**
+  * @brief  设置指定电机的 PWM 占空比（经统一安全闸门）
+  * @param  index 电机编号
+  * @param  pwm 占空比，带符号表示方向
+  * @return 无返回值
+  */
 void Motor_SetPWM(MotorSelect_T index, int16_t pwm);
+/**
+  * @brief  以百分比形式设置电机输出
+  * @param  index 电机编号
+  * @param  percent 输出百分比
+  * @return 限幅后的实际占空比
+  */
 int16_t Motor_SetPercent(MotorSelect_T index, float percent);
+/**
+  * @brief  设置指定电机的方向引脚电平
+  * @param  index 电机编号
+  * @param  dir 方向：1=正转，-1=反转
+  * @return 无返回值
+  */
 void Motor_SetDirection(MotorSelect_T index, int8_t dir);
+/**
+  * @brief  读取指定电机当前方向
+  * @param  index 电机编号
+  * @return 方向值：1=正转，-1=反转
+  */
 int8_t Motor_GetDirection(MotorSelect_T index);
+/**
+  * @brief  停止所有电机（两路满占空短路刹车）
+  * @return 无返回值
+  */
 void Motor_Stop(void);
+/**
+  * @brief  设置电机驱动模式（单/双输入）
+  * @param  mode 电机模式
+  * @return 无返回值
+  */
 void Motor_SetMode(MotorMode_T mode);
+/**
+  * @brief  使能指定电机输出
+  * @param  index 电机编号
+  * @return 无返回值
+  */
 void Motor_Enable(MotorSelect_T index);
+/**
+  * @brief  禁用指定电机输出
+  * @param  index 电机编号
+  * @return 无返回值
+  */
 void Motor_Disable(MotorSelect_T index);
 
 #ifdef __cplusplus

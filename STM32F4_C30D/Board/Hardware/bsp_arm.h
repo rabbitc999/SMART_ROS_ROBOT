@@ -74,6 +74,9 @@ extern "C" {
 #define ARM_GRIPPER_MAX  75U
 
 /* 逆解状态码 */
+/**
+  * @brief  机械臂逆解状态码：ARM_OK 表示成功，其余为各类失败原因
+  */
 typedef enum __ArmStatus_T
 {
     ARM_OK = 0,
@@ -87,15 +90,69 @@ typedef enum __ArmStatus_T
     ARM_ERR_UNREACHABLE /* 试遍所有候选姿态都无解 */
 } ArmStatus_T;
 
+/**
+  * @brief  初始化机械臂：载入参数区关节角并下发舵机
+  * @return 无返回值
+  */
 void        Arm_Init(void);
+/**
+  * @brief  将末端移动到指定 x/z 坐标（mm），内部做逆解与软限位检查
+  * @param  xMm 目标 x 坐标，单位 mm
+  * @param  zMm 目标 z 坐标，单位 mm
+  * @return 逆解状态码，ARM_OK 表示成功
+  */
 ArmStatus_T Arm_MoveTo(float xMm, float zMm);
+/**
+  * @brief  检查目标点是否可达并给出候选夹爪姿态角，不实际下发舵机
+  * @param  xMm 目标 x 坐标，单位 mm
+  * @param  zMm 目标 z 坐标，单位 mm
+  * @param  alphaDeg 输出：候选夹爪姿态角（度）
+  * @return 逆解状态码，ARM_OK 表示可达
+  */
 ArmStatus_T Arm_Check(float xMm, float zMm, float *alphaDeg);
+/**
+  * @brief  单独设置腕关节（爪旋转）角度，肩肘保持不动
+  * @param  angleDeg 腕部目标角度，单位度
+  * @return 逆解状态码，ARM_OK 表示成功
+  */
 ArmStatus_T Arm_SetWrist(float angleDeg);
+/**
+  * @brief  设置夹爪开合百分比
+  * @param  percent 开合百分比，0~75
+  * @return 无返回值
+  */
 void        Arm_SetGripper(uint8_t percent);
+/**
+  * @brief  获取当前夹爪开合百分比
+  * @return 夹爪开合百分比，0~75
+  */
 uint8_t     Arm_GetGripper(void);
+/**
+  * @brief  机械臂回到上电默认中位姿态
+  * @return 无返回值
+  */
 void        Arm_Home(void);
+/**
+  * @brief  由当前三个关节角正解出末端 x/z 坐标与夹爪姿态角
+  * @param  xMm 输出：末端 x 坐标（mm）
+  * @param  zMm 输出：末端 z 坐标（mm）
+  * @param  alphaDeg 输出：夹爪姿态角（度）
+  * @return 无返回值
+  */
 void        Arm_GetPose(float *xMm, float *zMm, float *alphaDeg);
+/**
+  * @brief  读取当前三个关节角（肩 s2 / 肘 s3 / 腕 s4）
+  * @param  s2 输出：大臂角（度）
+  * @param  s3 输出：肘角（度）
+  * @param  s4 输出：腕角（度）
+  * @return 无返回值
+  */
 void        Arm_GetAngles(float *s2, float *s3, float *s4);
+/**
+  * @brief  把逆解状态码翻译成中文说明文本
+  * @param  status 逆解状态码
+  * @return 状态码对应的中文描述字符串
+  */
 const char *Arm_StatusText(ArmStatus_T status);
 
 #ifdef __cplusplus

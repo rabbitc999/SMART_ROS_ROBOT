@@ -64,20 +64,54 @@ extern "C" {
 #define BATTERY_VDDA_MIN_MV         2800U   /* 反算结果超出这个区间就认为不可信 */
 #define BATTERY_VDDA_MAX_MV         3600U
 
+/**
+  * @brief  初始化电池电压 ADC，自校准并通过 VREFINT 反算 VDDA
+  * @return 无返回值
+  */
 void Battery_Init(void);
+/**
+  * @brief  读取指定 ADC 通道的原始采样值
+  * @param  channel ADC 通道号
+  * @return 12 位原始采样值
+  */
 uint16_t Battery_GetAdc(uint32_t channel);
+/**
+  * @brief  获取电池电压（伏），内部做多次平均与修正系数换算
+  * @return 电池电压，单位 V
+  */
 float Battery_GetVoltage(void);
+/**
+  * @brief  读取车型选择电位器的采样值
+  * @return 电位器 ADC 采样值
+  */
 uint16_t Battery_GetPotentiometer(void);
 
 /* 读一次 VREFINT 重算 VDDA 并缓存，返回 VDDA(mV)；读数不合理时退回 3300。
    开机时 Battery_Init() 会调一次，之后换算电压直接用缓存值，
    不在刷新循环里多做一次转换 */
+/**
+  * @brief  读一次 VREFINT 重算并缓存 VDDA
+  * @return 反算得到的 VDDA，单位 mV
+  */
 uint16_t Battery_UpdateVdda(void);
+/**
+  * @brief  获取缓存的 VDDA 电压
+  * @return VDDA 电压，单位 mV
+  */
 uint16_t Battery_GetVddaMv(void);
 
 /* 修正系数：由 Param_Apply() 在参数载入/恢复默认后下发，
    bat cal 命令换算出的新值也走这里；区间外的输入直接忽略 */
+/**
+  * @brief  设置电压修正系数（区间外输入被忽略）
+  * @param  revise 修正系数
+  * @return 无返回值
+  */
 void Battery_SetRevise(float revise);
+/**
+  * @brief  获取当前电压修正系数
+  * @return 当前修正系数
+  */
 float Battery_GetRevise(void);
 
 #ifdef __cplusplus

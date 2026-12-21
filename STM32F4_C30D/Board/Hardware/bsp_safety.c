@@ -131,6 +131,10 @@ static void Safety_ReleaseEstop(void)
     Beep_Play(60U, 60U, 2U);
 }
 
+/**
+  * @brief  初始化安全输入：使能开关（PD3）与急停（PE0）
+  * @return 无返回值
+  */
 void Safety_Init(void)
 {
     /* 使能开关是高电平使能，配内部下拉：换挡悬空或线松脉时被拉到 0，
@@ -168,6 +172,10 @@ void Safety_Init(void)
     }
 }
 
+/**
+  * @brief  安全采样与状态机节拍，由 5 ms 硬实时任务调用
+  * @return 无返回值
+  */
 void Safety_Step(void)
 {
     uint8_t enRaw;
@@ -269,8 +277,10 @@ void Safety_Step(void)
         {
             if (s_HoldMs < 0xFFFFU)
             {
+// 急停按住计时按 5ms 节拍累加，并在 0xFFFF 处饱和防止回绕
                 s_HoldMs = (uint16_t)(s_HoldMs + SAFETY_TICK_MS);
             }
+// 长按满 1.5s 才解锁急停：物理动作本身即二次确认，不允许远程一键解除
             if (s_HoldMs >= SAFETY_ESTOP_HOLD_MS)
             {
                 Safety_ReleaseEstop();
@@ -291,6 +301,10 @@ void Safety_Step(void)
     }
 }
 
+/**
+  * @brief  判断电机是否被允许输出（使能使能且未急停）
+  * @return 1=允许，0=禁止
+  */
 uint8_t Safety_IsMotorEnabled(void)
 {
     if ((s_EnStable == 0U) || (s_EstopState != SAFETY_ESTOP_ARMED))
@@ -300,26 +314,46 @@ uint8_t Safety_IsMotorEnabled(void)
     return 1U;
 }
 
+/**
+  * @brief  判断当前是否处于急停锁存或等待松手状态
+  * @return 1=急停中，0=正常
+  */
 uint8_t Safety_IsEstopped(void)
 {
     return (s_EstopState == SAFETY_ESTOP_ARMED) ? 0U : 1U;
 }
 
+/**
+  * @brief  获取急停状态机的当前状态
+  * @return 急停状态枚举
+  */
 SafetyEstopState_T Safety_GetEstopState(void)
 {
     return s_EstopState;
 }
 
+/**
+  * @brief  获取急停累计触发次数
+  * @return 累计触发次数
+  */
 uint32_t Safety_GetEstopTripCount(void)
 {
     return s_TripCount;
 }
 
+/**
+  * @brief  获取使能开关累计切换次数（诊断用）
+  * @return 累计切换次数
+  */
 uint32_t Safety_GetEnableSwitchCount(void)
 {
     return s_EnSwCount;
 }
 
+/**
+  * @brief  获取使能开关去抖后的电平（1=使能）
+  * @return 使能电平：1=使能，0=失能
+  */
 uint8_t Safety_GetEnableLevel(void)
 {
     /* 只回开关本身，不含急停。
@@ -328,16 +362,28 @@ uint8_t Safety_GetEnableLevel(void)
     return s_EnStable;
 }
 
+/**
+  * @brief  获取急停当前已按住时长
+  * @return 已按住时长，单位 ms
+  */
 uint16_t Safety_GetEstopHoldMs(void)
 {
     return s_HoldMs;
 }
 
+/**
+  * @brief  获取解除急停所需的长按时长
+  * @return 目标时长，单位 ms
+  */
 uint16_t Safety_GetEstopHoldTargetMs(void)
 {
     return (uint16_t)SAFETY_ESTOP_HOLD_MS;
 }
 
+/**
+  * @brief  命令层强制解除急停（等价长按满时长）
+  * @return 无返回值
+  */
 void Safety_ClearEstop(void)
 {
     if (s_EstopState == SAFETY_ESTOP_ARMED)

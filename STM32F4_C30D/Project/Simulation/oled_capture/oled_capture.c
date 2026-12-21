@@ -38,6 +38,12 @@
 
 /* 取显存中一个像素。走 OLED_GetPoint() 而不是直接摸 s_OledGram，
  * 因为它是 bsp_oled.c 的 static 成员，外部不可见。 */
+/**
+ * @brief  读取显存中一个像素（经 OLED_GetPoint 访问静态显存）
+ * @param  x X 坐标
+ * @param  y Y 坐标
+ * @retval 像素值
+ */
 static uint8_t GramPixel(int x, int y)
 {
     return OLED_GetPoint((int16_t)x, (int16_t)y);
@@ -145,6 +151,13 @@ static int WriteBmp(const char *path, int scale)
  * 非法字符（\ / : * ? " < > |）才替换成下划线。没有标题的用编号兜底。
  *
  * 中文文件名在资源管理器里能正常显示，比 page12 这种好辨认得多。 */
+/**
+ * @brief  按页面标题生成截图文件名（非法字符替换为下划线）
+ * @param  idx: 页面编号（无标题时兜底）
+ * @param  out: 输出文件名缓冲
+ * @param  cap: 缓冲容量
+ * @retval 无
+ */
 static void MakePageName(int idx, char *out, size_t cap)
 {
     const GUI_PageDef_T *def = &g_GuiPages[idx];
@@ -173,6 +186,11 @@ static void MakePageName(int idx, char *out, size_t cap)
 
 /* 画一页到显存。菜单页由框架绘制（items != NULL），自定义页走 draw 回调；
  * 这里两种都覆盖，确保每个页面都能出图。 */
+/**
+ * @brief  把指定页面渲染到显存（菜单页由框架绘制，自定义页走 draw 回调）
+ * @param  idx: 页面编号
+ * @retval 0 成功
+ */
 static int RenderPage(int idx)
 {
     const GUI_PageDef_T *def = &g_GuiPages[idx];
@@ -205,6 +223,12 @@ static int RenderPage(int idx)
 /* main                                                                */
 /* ------------------------------------------------------------------ */
 
+/**
+ * @brief  截图工具入口：逐页渲染 GUI 并导出 BMP 显存图
+ * @param  argc: 参数个数
+ * @param  argv: 参数列表
+ * @retval 0 成功
+ */
 int main(int argc, char **argv)
 {
     const char *outDir = "out";

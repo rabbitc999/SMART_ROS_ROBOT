@@ -37,9 +37,23 @@ static int   g_armHomeCalls = 0;
 static uint8_t g_safe = 1;
 
 static float g_stubUsDist = 42.5f;
+/**
+ * @brief  超声波距离桩：返回可改写的测试值
+ * @param  id: 探头编号（不使用）
+ * @retval 距离厘米
+ */
 float Ultrasonic_GetDistanceCm(UltrasonicId_T id) { (void)id; return g_stubUsDist; }
+/**
+ * @brief  电池电压桩
+ * @retval 恒 11.7 V
+ */
 float Battery_GetVoltage(void) { return 11.7f; }
 
+/**
+ * @brief  底盘状态桩：填入一组可打印的速度与里程
+ * @param  无
+ * @retval 状态指针
+ */
 const ChassisState_T *Chassis_GetState(void)
 {
     g_st.linearMps = 0.25f;
@@ -49,21 +63,92 @@ const ChassisState_T *Chassis_GetState(void)
     g_st.odomX = 1.5f; g_st.odomY = 2.5f; g_st.odomYaw = 0.5f; g_st.distanceM = 3.5f;
     return &g_st;
 }
+/**
+ * @brief  姿态角桩
+ * @retval 固定姿态指针
+ */
 const AttitudeAngle_T *Attitude_GetAngle(void) { return &g_att; }
+/**
+ * @brief  电机使能桩
+ * @retval 测试使能标志
+ */
 uint8_t Safety_IsMotorEnabled(void) { return g_safe; }
+/**
+ * @brief  急停状态桩
+ * @retval 恒 0
+ */
 uint8_t Safety_IsEstopped(void) { return 0; }
+/**
+ * @brief  底盘设速桩：记录调用次数与目标值
+ * @param  v: 线速度
+ * @param  w: 角速度
+ * @retval 无
+ */
 void Chassis_SetVelocity(float v, float w) { g_motorCalls++; g_motorV = v; g_motorW = w; }
+/**
+ * @brief  底盘停车桩：记录调用次数
+ * @param  无
+ * @retval 无
+ */
 void Chassis_Stop(void) { g_stopCalls++; }
+/**
+ * @brief  机械臂移动桩：记录坐标并返回可设状态码
+ * @param  x: 目标 x
+ * @param  z: 目标 z
+ * @retval 测试状态码
+ */
 ArmStatus_T Arm_MoveTo(float x, float z) { g_armX = x; g_armZ = z; return (ArmStatus_T)g_armStatus; }
+/**
+ * @brief  机械臂位姿桩：回固定值
+ * @param  x: 输出 x
+ * @param  z: 输出 z
+ * @param  a: 输出姿态角
+ * @retval 无
+ */
 void Arm_GetPose(float *x, float *z, float *a) { *x = 10.0f; *z = 20.0f; *a = 30.0f; }
+/**
+ * @brief  夹爪开合桩：记录百分比
+ * @param  p: 开合度
+ * @retval 无
+ */
 void Arm_SetGripper(uint8_t p) { g_gripPct = (int)p; }
+/**
+ * @brief  机械臂回中桩：记录调用次数
+ * @param  无
+ * @retval 无
+ */
 void Arm_Home(void) { g_armHomeCalls++; }
+/**
+ * @brief  前照灯亮度桩：记录百分比
+ * @param  p: 亮度
+ * @retval 无
+ */
 void Headlight_AllSetBrightness(uint8_t p) { g_ledPct = (int)p; }
+/**
+ * @brief  蜂鸣器鸣叫桩：记录次数
+ * @param  on: 响时长（不使用）
+ * @param  off: 停时长（不使用）
+ * @param  n: 次数
+ * @retval 无
+ */
 void Beep_Play(uint32_t on, uint32_t off, uint32_t n) { (void)on; (void)off; g_beepN = (int)n; }
+/**
+ * @brief  蜂鸣器停止桩
+ * @param  无
+ * @retval 无
+ */
 void Beep_Stop(void) { g_beepN = 0; }
 
 /* ==================== 测试框架 ==================== */
 
+/**
+ * @brief  输出 sink：把 cmd_io 缓冲写到 stdout
+ * @param  comX: 串口号（不使用）
+ * @param  pData: 数据首地址
+ * @param  length: 字节数
+ * @param  isErr: 错误标志（不使用，统一写 stdout）
+ * @retval 无
+ */
 static void SimSink(uint16_t comX, const char *pData, uint32_t length, uint8_t isErr)
 {
     (void)comX; (void)isErr;
@@ -73,6 +158,12 @@ static void SimSink(uint16_t comX, const char *pData, uint32_t length, uint8_t i
 static int g_pass = 0;
 static int g_fail = 0;
 
+/**
+ * @brief  断言辅助：按条件打印 PASS/FAIL 并累计计数
+ * @param  name: 用例名
+ * @param  cond: 条件（真为通过）
+ * @retval 无
+ */
 static void Check(const char *name, int cond)
 {
     if (cond) { g_pass++; printf("PASS %s\n", name); }
@@ -80,6 +171,11 @@ static void Check(const char *name, int cond)
 }
 
 /* 执行一段脚本，输出走 cmd_io 到 stdout */
+/**
+ * @brief  执行一段脚本并把输出冲刷到 stdout
+ * @param  prog: 脚本文本
+ * @retval 无
+ */
 static void Run(const char *prog)
 {
     CMD_IO_Begin(0);
@@ -89,6 +185,11 @@ static void Run(const char *prog)
 
 /* ==================== dict 变量刷新测试 ==================== */
 
+/**
+ * @brief  测试 dict 变量随 Tick 刷新：$sensor/$chassis/$status 能否读到新桩值
+ * @param  无
+ * @retval 0
+ */
 static int TestDictVars(void)
 {
     int pass = 0;
@@ -124,6 +225,11 @@ static int TestDictVars(void)
     return 0;
 }
 
+/**
+ * @brief  绑定层验证入口：初始化桩与绑定层，逐项执行动作/读取类用例
+ * @param  无
+ * @retval 0 正常结束
+ */
 int main(void)
 {
     CMD_IO_Init(SimSink);

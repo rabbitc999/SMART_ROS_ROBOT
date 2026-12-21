@@ -70,6 +70,7 @@ void SoftI2C_Start(void)
     SoftI2C_WR_SDA(1);
     SoftI2C_WR_SCL(1);
     SoftI2C_WR_SDA(0);
+// 拉低时钟线：起始/停止/收发位都以此建立时序，延时由 I2C_Delay 保证
     SoftI2C_WR_SCL(0);
 }
 
@@ -96,6 +97,7 @@ void SoftI2C_SendByte(uint8_t byte)
 
     for (i = 0; i < 8; i++)
     {
+// I2C 先传最高位：0x80 右移 i 逐位取出 MSB
         SoftI2C_WR_SDA((byte & (0x80U >> i)) ? 1 : 0);
         SoftI2C_WR_SCL(1);
         SoftI2C_WR_SCL(0);
@@ -119,6 +121,7 @@ uint8_t SoftI2C_ReceiveByte(void)
         SoftI2C_WR_SCL(1);
         if (SoftI2C_RD_SDA() != 0)
         {
+// 逐位接收时按 MSB 优先拼回字节
             byte |= (0x80U >> i);
         }
         SoftI2C_WR_SCL(0);

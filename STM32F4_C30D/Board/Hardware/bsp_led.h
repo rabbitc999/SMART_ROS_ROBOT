@@ -29,9 +29,27 @@ extern "C" {
 #define BSP_LED_ON_LEVEL  0
 #define BSP_LED_OFF_LEVEL 1
 
+/**
+  * @brief  初始化 LED 对应的 GPIO 引脚，初始化后默认熄灭
+  * @param  无
+  * @return 无返回值
+  */
 void LED_Init(void);
+/**
+  * @brief  点亮 LED（低电平有效）
+  * @param  无
+  * @return 无返回值
+  */
 void LED_ON(void);
+/**
+  * @brief  熄灭 LED（高电平熄灭）
+  * @return 无返回值
+  */
 void LED_OFF(void);
+/**
+  * @brief  翻转 LED 亮灭状态
+  * @return 无返回值
+  */
 void LED_Turn(void);
 
 /* H743 工程风格兼容别名：本板只有一颗 LED */

@@ -324,6 +324,7 @@ void WS2812_WriteAll(void)
                顺序反过来（先拉高再算）的话，计算那几条指令会被夹在
                上升沿和高电平结束之间，把高电平吃掉 60~120 ns（-O0 下），
                1 码（798 ns）削完就掉进 0 码区间，整帧错位。 */
+// 先算出本位高电平周期数再对齐时刻：计算开销不能夹进高电平里，否则 1 码被削成 0 码
             high = ((byte & 0x80U) != 0U) ? WS2812_T1H_TICKS : WS2812_T0H_TICKS;
             byte = (uint8_t)(byte << 1U);
 
@@ -338,8 +339,10 @@ void WS2812_WriteAll(void)
             {
             }
 
+// 高半字写 1 = 复位该引脚（BSRR 低半字置位/高半字清零），一次写完成拉低
             WS2812_GPIO_PORT->BSRR = ((uint32_t)WS2812_GPIO_PIN << 16U);
 
+// 基准按固定位周期累加，而非读取当前 CYCCNT——避免逐位累积误差
             base += WS2812_BIT_TICKS;
         }
     }

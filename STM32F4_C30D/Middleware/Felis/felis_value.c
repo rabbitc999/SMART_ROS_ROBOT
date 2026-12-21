@@ -226,6 +226,12 @@ void FLVal_Reset(FLVal_T *v)
     memset(v, 0, sizeof(*v));
     v->kind = FELISV_INT;
 }
+/**
+ * @brief  释放值持有的容器引用并重置为默认整数值
+ * @note   与 FLVal_Reset 不同，会先释放堆容器引用。
+ * @param  v 目标值
+ * @retval 无
+ */
 void FLVal_Clear(FLVal_T *v)
 {
     FLVal_ReleaseContainer(v);

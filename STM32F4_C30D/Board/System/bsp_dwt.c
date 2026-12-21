@@ -10,6 +10,7 @@ static uint8_t s_DWT_InitFlag = 0U;  /* DWT 初始化完成标志 */
   */
 static void DWT_EnsureRunning(void)
 {
+// 先使能 DWT 跟踪模块，否则写 CYCCNT 无效（必须置 TRCENA）
     CoreDebug->DEMCR |= CoreDebug_DEMCR_TRCENA_Msk;
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
     __DSB();

@@ -56,9 +56,11 @@ static uint8_t Gamepad_CheckBcc(void)
 
     for (i = 0U; i < (GAMEPAD_FRAME_LENGTH - 1U); i++)
     {
+// BCC 校验：对前 13 字节逐字节异或，与帧尾比对
         bcc ^= s_RxBuffer[i];
     }
 
+// 校验通过=1；校验错直接丢弃整帧，避免半帧数据污染状态
     return (uint8_t)(bcc == s_RxBuffer[GAMEPAD_FRAME_LENGTH - 1U]);
 }
 

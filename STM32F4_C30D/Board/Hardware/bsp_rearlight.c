@@ -251,6 +251,10 @@ void RearLight_SetMode(RearLightMode_T mode)
     RearLight_Tick();
 }
 
+/**
+  * @brief  获取后照灯当前工作模式
+  * @return 当前工作模式
+  */
 RearLightMode_T RearLight_GetMode(void)
 {
     return s_Mode;
@@ -274,6 +278,10 @@ void RearLight_SetBrightness(uint8_t percent)
     RearLight_Tick();
 }
 
+/**
+  * @brief  获取后照灯亮度百分比
+  * @return 亮度百分比，0~100
+  */
 uint8_t RearLight_GetBrightness(void)
 {
     return s_Bright;
@@ -294,6 +302,13 @@ void RearLight_SetColor(uint8_t r, uint8_t g, uint8_t b)
     RearLight_Tick();
 }
 
+/**
+  * @brief  读取当前颜色分量
+  * @param  r 输出：红色分量
+  * @param  g 输出：绿色分量
+  * @param  b 输出：蓝色分量
+  * @return 无返回值
+  */
 void RearLight_GetColor(uint8_t *r, uint8_t *g, uint8_t *b)
 {
     if ((r == NULL) || (g == NULL) || (b == NULL))
@@ -306,6 +321,11 @@ void RearLight_GetColor(uint8_t *r, uint8_t *g, uint8_t *b)
     *b = s_Color[2];
 }
 
+/**
+  * @brief  把后照灯模式转换为中文名称
+  * @param  mode 目标模式
+  * @return 模式对应的名称字符串
+  */
 const char *RearLight_ModeName(RearLightMode_T mode)
 {
     switch (mode)

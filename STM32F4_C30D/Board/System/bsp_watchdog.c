@@ -58,6 +58,10 @@ static WatchdogResetCause_T WatchdogCaptureResetCause(void)
     return cause;
 }
 
+/**
+  * @brief  初始化独立看门狗 IWDG（约 3 秒超时）
+  * @return 无返回值
+  */
 void Watchdog_Init(void)
 {
     /* 先抓复位原因，再启狗 —�?顺序不能反，否则抓到的可能是本次启动之后的新标志 */
@@ -77,17 +81,30 @@ void Watchdog_Init(void)
     (void)HAL_IWDG_Init(&s_Handle);
 }
 
+/**
+  * @brief  喂狗（仅调度器 IDLE 钩子调用）
+  * @return 无返回值
+  */
 void Watchdog_Feed(void)
 {
     (void)HAL_IWDG_Refresh(&s_Handle);
     s_FeedCount++;
 }
 
+/**
+  * @brief  获取本次复位原因
+  * @return 复位原因枚举
+  */
 WatchdogResetCause_T Watchdog_GetResetCause(void)
 {
     return s_ResetCause;
 }
 
+/**
+  * @brief  把复位原因转换为中文名称
+  * @param  cause 复位原因
+  * @return 原因名称字符串
+  */
 const char *Watchdog_ResetCauseName(WatchdogResetCause_T cause)
 {
     switch (cause)
@@ -102,6 +119,10 @@ const char *Watchdog_ResetCauseName(WatchdogResetCause_T cause)
     }
 }
 
+/**
+  * @brief  获取累计喂狗次数
+  * @return 累计喂狗次数
+  */
 uint32_t Watchdog_GetFeedCount(void)
 {
     return s_FeedCount;

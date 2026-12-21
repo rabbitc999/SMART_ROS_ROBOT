@@ -65,6 +65,9 @@ extern "C" {
 
 #define GAMEPAD_LINK_TIMEOUT_MS     100U    /* 超过此时间无有效帧判为掉线 */
 
+/**
+  * @brief  手柄状态快照：摇杆、扳机与按键位图
+  */
 typedef struct __GamepadState_T
 {
     uint8_t  lx;    /* 左摇杆 X，0x80 中位 */
@@ -76,6 +79,9 @@ typedef struct __GamepadState_T
     uint16_t keys;  /* 按键位图 */
 } GamepadState_T;
 
+/**
+  * @brief  手柄链路统计信息（帧数、掉线等，诊断用）
+  */
 typedef struct __GamepadStats_T
 {
     uint32_t validFrames; /* 通过校验的帧总数 */
@@ -84,10 +90,32 @@ typedef struct __GamepadStats_T
     uint32_t timeouts;    /* 掉线次数 */
 } GamepadStats_T;
 
+/**
+  * @brief  初始化手柄接收串口与帧解析状态
+  * @return 无返回值
+  */
 void    Gamepad_Init(void);
+/**
+  * @brief  轮询手柄：读走串口 FIFO 并判定链路是否超时
+  * @return 1=链路正常，0=掉线
+  */
 uint8_t Gamepad_Poll(void);                       /* 每 20 ms 无条件调一次：读走 FIFO + 判掉线 */
+/**
+  * @brief  获取手柄按键与摇杆的一份自洽快照
+  * @param  state 输出：手柄状态结构体
+  * @return 1=有有效数据，0=无
+  */
 uint8_t Gamepad_GetState(GamepadState_T *state);  /* 取一份自洽快照；0 = 无数据 */
+/**
+  * @brief  判断手柄链路是否在线
+  * @return 1=在线，0=掉线
+  */
 uint8_t Gamepad_IsLinkAlive(void);
+/**
+  * @brief  获取手柄帧统计信息（诊断用）
+  * @param  stats 输出：统计结构体
+  * @return 无返回值
+  */
 void    Gamepad_GetStats(GamepadStats_T *stats);
 
 #ifdef __cplusplus

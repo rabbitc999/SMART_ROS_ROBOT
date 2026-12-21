@@ -321,6 +321,10 @@ void Arm_SetGripper(uint8_t percent)
     Servo_SetGripper(percent, ARM_MOVE_MS);
 }
 
+/**
+  * @brief  获取当前夹爪开合百分比
+  * @return 夹爪开合百分比，0~75
+  */
 uint8_t Arm_GetGripper(void)
 {
     return s_Gripper;
@@ -393,6 +397,13 @@ void Arm_GetPose(float *xMm, float *zMm, float *alphaDeg)
     }
 }
 
+/**
+  * @brief  读取当前三个关节角（肩 s2 / 肘 s3 / 腕 s4）
+  * @param  s2 输出：大臂角（度）
+  * @param  s3 输出：肘角（度）
+  * @param  s4 输出：腕角（度）
+  * @return 无返回值
+  */
 void Arm_GetAngles(float *s2, float *s3, float *s4)
 {
     if (s2 != NULL)

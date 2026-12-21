@@ -25,6 +25,9 @@
 #define WATCHDOG_TIMEOUT_MS   3000U
 
 /* 复位原因位（与 RCC->CSR 对应，读后已清零） */
+/**
+  * @brief  看门狗复位原因枚举
+  */
 typedef enum __WatchdogResetCause_T
 {
     WATCHDOG_RESET_NONE = 0,   /* 读不到历史，通常是上电首次 */

@@ -32,13 +32,43 @@ extern "C" {
 #define NET_LINK_RSSI_FULL      (-50)
 #define NET_LINK_RSSI_NONE      (-90)
 
+/**
+ * @brief  设置上位机 IP（逐段校验四段 0~255）
+ * @param  text: 点分十进制字符串
+ * @retval 1 格式合法已写入；0 拒绝（原值不动）
+ */
 uint8_t     NetLink_SetIp(const char *text);  /* 1 = 格式合法已写入，0 = 拒绝 */
+/**
+ * @brief  读取当前 IP 字符串
+ * @retval IP 字符串指针
+ */
 const char *NetLink_GetIp(void);
 
+/**
+ * @brief  设置 WiFi 信号强度（dBm）
+ * @param  dbm: 负数有效；0 或正数表示清除读数
+ * @retval 无
+ */
 void        NetLink_SetRssi(int16_t dbm);     /* 0 或正数表示清除 */
+/**
+ * @brief  读取当前信号强度 dBm
+ * @retval dBm 值；无有效读数返回 0
+ */
 int16_t     NetLink_GetRssi(void);
+/**
+ * @brief  是否存在有效信号强度读数
+ * @retval 1 有；0 无
+ */
 uint8_t     NetLink_HasRssi(void);            /* 1 = 有有效读数 */
+/**
+ * @brief  把 dBm 线性映射成百分比（-90→0，-50→100）
+ * @retval 百分比 0~100
+ */
 uint8_t     NetLink_GetRssiPercent(void);     /* 0~100 */
+/**
+ * @brief  把 dBm 映射成信号格数供图标显示
+ * @retval 格数 0~4
+ */
 uint8_t     NetLink_GetRssiLevel(void);       /* 0~4，给图标用 */
 
 #ifdef __cplusplus

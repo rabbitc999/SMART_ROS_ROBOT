@@ -5,6 +5,13 @@
 static uint64_t s_CmdArena[CMD_RUNTIME_ARENA_SIZE / sizeof(uint64_t)];
 CmdRuntimeStats_T g_CMD_RuntimeStats;
 
+/**
+ * @brief  HEX 运行时回调：把解析好的 HEX 数据包转交给命令处理层
+ * @param  context: 运行时上下文（本模块未使用）
+ * @param  port: 串口号，标识数据包来源
+ * @param  packet: 已解析的 HEX 数据包（含命令号、funcId、数据区）
+ * @retval 无
+ */
 static void CMD_RuntimeHexPacket(void *context, uint8_t port, CmdHexDataPacket_T *packet)
 {
     (void)context;
@@ -31,6 +38,15 @@ static CmdLineItem_T     s_LineQueue[CMD_LINE_QUEUE_SIZE];
 static volatile uint16_t s_LineHead;   /* 消费者下标（Felis_Task） */
 static volatile uint16_t s_LineTail;   /* 生产者下标（CMD_Task） */
 
+/**
+ * @brief  字符串运行时回调：把一行命令投递进执行队列而不立即执行
+ * @param  context: 运行时上下文（本模块未使用）
+ * @param  port: 串口号，标识命令行来源
+ * @param  line: 命令行文本（不含结尾换行）
+ * @param  length: line 的有效字节数
+ * @retval 无
+ * @note   队列满时回 busy 并立即 Flush；深拷贝见 CMD_LineQueuePush。
+ */
 static void CMD_RuntimeStringLine(void *context, uint8_t port, char *line, uint16_t length)
 {
     (void)context;
@@ -53,6 +69,14 @@ static void CMD_RuntimeStringLine(void *context, uint8_t port, char *line, uint1
     }
 }
 
+/**
+ * @brief  把一行命令深拷贝后压入执行队列（生产者：Cmd_Task）
+ * @param  port: 串口号，随命令一起保存以便回显到正确端口
+ * @param  line: 命令行文本首地址
+ * @param  length: 文本字节数，必须小于 CMD_STR_BUFFER_SIZE
+ * @retval 0 入队成功；1 参数为空 / 队列已满 / 命令行过长
+ * @note   必须深拷贝：line 指向运行时临时行缓冲，下次收包即被覆盖。
+ */
 uint8_t CMD_LineQueuePush(uint8_t port, const char *line, uint16_t length)
 {
     uint16_t nextTail;
@@ -89,11 +113,22 @@ uint8_t CMD_LineQueuePush(uint8_t port, const char *line, uint16_t length)
     return 0U;
 }
 
+/**
+ * @brief  查询执行队列中是否有待处理的命令行
+ * @param  无
+ * @retval 1 队列非空；0 队列为空
+ */
 uint8_t CMD_LinePending(void)
 {
     return (s_LineHead != s_LineTail) ? 1U : 0U;
 }
 
+/**
+ * @brief  从执行队列取出一条命令行（消费者：Felis_Task）
+ * @param  out: 输出缓冲，整条 CmdLineItem_T 被拷入
+ * @retval 1 取出成功；0 参数为空或队列空
+ * @note   消费者与生产者处于同一任务上下文、不并发，下标无需临界区。
+ */
 uint8_t CMD_LinePop(CmdLineItem_T *out)
 {
     if (out == NULL) { return 0U; }
@@ -107,12 +142,29 @@ uint8_t CMD_LinePop(CmdLineItem_T *out)
     return 1U;
 }
 
+/**
+ * @brief  IDLE 运行时回调：把串口 IDLE 中断收到的单字节送入命令解析器
+ * @param  context: 运行时上下文（本模块未使用）
+ * @param  port: 串口号
+ * @param  byte: 收到的字节
+ * @retval 无
+ */
 static void CMD_RuntimeIdleByte(void *context, uint8_t port, uint8_t byte)
 {
     (void)context;
     CMD_IDLE_Read((UartPort_T)port, byte);
 }
 
+/**
+ * @brief  CRC 错误回调：组一帧错误应答回给上位机，便于定位通信问题
+ * @param  context: 运行时上下文（本模块未使用）
+ * @param  port: 串口号
+ * @param  command: 出错的命令号
+ * @param  calculated: 本地计算出的 CRC
+ * @param  received: 报文中携带的 CRC
+ * @retval 无
+ * @note   错误帧把两个 CRC 都回传，现场可直接比对是位错还是字节序错。
+ */
 static void CMD_RuntimeCrcError(void *context, uint8_t port, uint8_t command, uint32_t calculated, uint32_t received)
 {
     (void)context;
@@ -128,6 +180,15 @@ static void CMD_RuntimeCrcError(void *context, uint8_t port, uint8_t command, ui
     CMD_SendHexData(port, &packet);
 }
 
+/**
+ * @brief  发送回调：把运行时产生的字节写入对应串口的 TX FIFO
+ * @param  context: 运行时上下文（本模块未使用）
+ * @param  port: 串口号
+ * @param  data: 待发送数据首地址
+ * @param  length: 待发送字节数
+ * @retval 1 已入队；0 端口无效 / 发送未使能 / FIFO 剩余空间不足
+ * @note   空间不足时直接返回 0 而不是阻塞，避免拖慢命令解析节拍。
+ */
 static uint8_t CMD_RuntimeSend(void *context, uint16_t port, const uint8_t *data, uint16_t length)
 {
     (void)context;
@@ -140,12 +201,24 @@ static uint8_t CMD_RuntimeSend(void *context, uint16_t port, const uint8_t *data
     return 1;
 }
 
+/**
+ * @brief  毫秒时钟回调：向运行时提供统一时基用于超时判定
+ * @param  context: 运行时上下文（本模块未使用）
+ * @retval 当前 HAL 系统毫秒计数（HAL_GetTick()）
+ */
 static uint32_t CMD_RuntimeMilliseconds(void *context)
 {
     (void)context;
     return HAL_GetTick();
 }
 
+/**
+ * @brief  命令模块初始化：装配运行时回调、初始化 io/HEX/字符串子系统
+ * @param  无
+ * @retval 无
+ * @note   只开启 COM1 与 COM4 两个 USB 口做命令控制台；COM2 留给蓝牙、
+ *         COM3 留给雷达，避免解析器吞掉它们的二进制流。
+ */
 void CMD_Init(void)
 {
     const CmdRuntimeHooks_T hooks = {
@@ -172,6 +245,14 @@ void CMD_Init(void)
     CMD_RuntimeGetStats(&g_CMD_RuntimeStats);
 }
 
+/**
+ * @brief  兼容入口：把一段接收缓冲喂给命令运行时解析（协议归运行时所有）
+ * @param  comX: 串口号
+ * @param  rxData: 接收数据首地址
+ * @param  rxDataLength: 接收字节数
+ * @param  strictMode: 是否按严格模式校验帧
+ * @retval 运行时的处理结果（0 成功，非 0 见运行时错误码）
+ */
 /* Compatibility entry point; protocol ownership is handled by the C++ runtime. */
 uint8_t CMD_ProcessDFA(uint8_t comX, uint8_t *rxData, uint16_t rxDataLength, uint8_t strictMode)
 {

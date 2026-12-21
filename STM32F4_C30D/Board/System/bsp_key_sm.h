@@ -85,26 +85,145 @@ typedef struct __KeySM_T
     KeyVolatge_T currentVoltage; /* 这一次的电平 */
 } KeySM_T;
 
+/**
+  * @brief  初始化按键状态机并绑定输入读取函数
+  * @param  sm 状态机句柄
+  * @param  inputFunc 读取按键电平的函数
+  * @return 无返回值
+  */
 void KeySM_Init(KeySM_T *sm, uint8_t (*inputFunc)(void));
+/**
+  * @brief  按键状态机步进：扫描电平并产生事件
+  * @param  sm 状态机句柄
+  * @return 无返回值
+  */
 void KeySM_Process(KeySM_T *sm);
+/**
+  * @brief  设置状态机的输入读取函数
+  * @param  sm 状态机句柄
+  * @param  inputFunc 读取按键电平的函数
+  * @return 无返回值
+  */
 void KeySM_SetInputFunc(KeySM_T *sm, uint8_t (*inputFunc)(void));
+/**
+  * @brief  注册抬起回调
+  * @param  sm 状态机句柄
+  * @param  callback 回调函数
+  * @return 无返回值
+  */
 void KeySM_SetUpCallback(KeySM_T *sm, void (*callback)(void));
+/**
+  * @brief  注册按下回调
+  * @param  sm 状态机句柄
+  * @param  callback 回调函数
+  * @return 无返回值
+  */
 void KeySM_SetDownCallback(KeySM_T *sm, void (*callback)(void));
+/**
+  * @brief  注册单击回调
+  * @param  sm 状态机句柄
+  * @param  callback 回调函数
+  * @return 无返回值
+  */
 void KeySM_SetClickCallback(KeySM_T *sm, void (*callback)(void));
+/**
+  * @brief  注册长按回调
+  * @param  sm 状态机句柄
+  * @param  callback 回调函数
+  * @return 无返回值
+  */
 void KeySM_SetLongCallback(KeySM_T *sm, void (*callback)(void));
+/**
+  * @brief  注册双击回调
+  * @param  sm 状态机句柄
+  * @param  callback 回调函数
+  * @return 无返回值
+  */
 void KeySM_SetDoubleClickCallback(KeySM_T *sm, void (*callback)(void));
+/**
+  * @brief  注册连击回调
+  * @param  sm 状态机句柄
+  * @param  callback 回调函数
+  * @return 无返回值
+  */
 void KeySM_SetRepeatCallback(KeySM_T *sm, void (*callback)(void));
+/**
+  * @brief  注册空闲回调
+  * @param  sm 状态机句柄
+  * @param  callback 回调函数
+  * @return 无返回值
+  */
 void KeySM_SetIdleCallback(KeySM_T *sm, void (*callback)(void));
+/**
+  * @brief  开启/关闭连击事件
+  * @param  sm 状态机句柄
+  * @param  enable 1=开启
+  * @return 无返回值
+  */
 void KeySM_SetRepeatEnable(KeySM_T *sm, uint8_t enable);
+/**
+  * @brief  开启/关闭双击事件
+  * @param  sm 状态机句柄
+  * @param  enable 1=开启
+  * @return 无返回值
+  */
 void KeySM_SetDoubleEnable(KeySM_T *sm, uint8_t enable);
+/**
+  * @brief  查询是否发生单击（读后自动清零）
+  * @param  sm 状态机句柄
+  * @return 1=发生，0=无
+  */
 uint8_t KeySM_IsClicked(KeySM_T *sm);
+/**
+  * @brief  查询是否发生双击（读后自动清零）
+  * @param  sm 状态机句柄
+  * @return 1=发生，0=无
+  */
 uint8_t KeySM_IsDoubleClicked(KeySM_T *sm);
+/**
+  * @brief  查询是否发生长按（读后自动清零）
+  * @param  sm 状态机句柄
+  * @return 1=发生，0=无
+  */
 uint8_t KeySM_IsLongPressed(KeySM_T *sm);
+/**
+  * @brief  查询是否发生连击（读后自动清零）
+  * @param  sm 状态机句柄
+  * @return 1=发生，0=无
+  */
 uint8_t KeySM_IsRepeated(KeySM_T *sm);
+/**
+  * @brief  查询是否发生指定事件（读后自动清零）
+  * @param  sm 状态机句柄
+  * @param  event 事件类型
+  * @return 1=发生，0=无
+  */
 uint8_t KeySM_HasEvent(KeySM_T *sm, KeyEvent_T event);
+/**
+  * @brief  清除指定事件标志
+  * @param  sm 状态机句柄
+  * @param  event 事件类型
+  * @return 无返回值
+  */
 void KeySM_ClearEvent(KeySM_T *sm, KeyEvent_T event);
+/**
+  * @brief  复位状态机状态
+  * @param  sm 状态机句柄
+  * @return 无返回值
+  */
 void KeySM_ResetState(KeySM_T *sm);
+/**
+  * @brief  手动置位指定事件标志
+  * @param  sm 状态机句柄
+  * @param  event 事件类型
+  * @return 无返回值
+  */
 void KeySM_SetEvent(KeySM_T *sm, KeyEvent_T event);
+/**
+  * @brief  查询是否有任意动作事件
+  * @param  sm 状态机句柄
+  * @return 1=有动作，0=无
+  */
 uint8_t KeySM_IsAction(KeySM_T *sm);
 
 #ifdef __cplusplus

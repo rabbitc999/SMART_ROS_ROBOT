@@ -60,13 +60,48 @@ extern "C" {
 extern uint8_t g_Ps2Data[9];
 extern uint16_t g_Ps2Handkey;
 
+/**
+  * @brief  初始化 PS2 手柄接口（SPI 模拟时序）
+  * @return 无返回值
+  */
 void PS2_Init(void);
+/**
+  * @brief  读取一帧 PS2 手柄数据
+  * @return 无返回值
+  */
 void PS2_ReadData(void);
+/**
+  * @brief  获取 PS2 手柄按键状态
+  * @return 按键状态位图
+  */
 uint8_t PS2_DataKey(void);
+/**
+  * @brief  获取 PS2 手柄指定通道的模拟量
+  * @param  channel 模拟通道号
+  * @return 该通道模拟值
+  */
 uint8_t PS2_AnalogData(uint8_t channel);
+/**
+  * @brief  获取 PS2 手柄红灯状态
+  * @return 红灯状态值
+  */
 uint8_t PS2_RedLight(void);
+/**
+  * @brief  清除已缓存的 PS2 手柄数据
+  * @return 无返回值
+  */
 void PS2_ClearData(void);
+/**
+  * @brief  重新握手并配置 PS2 手柄模式
+  * @return 无返回值
+  */
 void PS2_SetInit(void);
+/**
+  * @brief  设置 PS2 手柄两个震动电机强度
+  * @param  motor1 电机1 强度
+  * @param  motor2 电机2 强度
+  * @return 无返回值
+  */
 void PS2_Vibration(uint8_t motor1, uint8_t motor2);
 
 #ifdef __cplusplus

@@ -7,6 +7,9 @@
 extern "C" {
 #endif
 
+/**
+  * @brief  GPIO 工作模式枚举（输入/输出/复用/中断等）
+  */
 typedef enum __GPIO_MODE_T
 {
     IN_U = 0,         /* 上拉输入 */
@@ -26,18 +29,85 @@ typedef enum __GPIO_MODE_T
     IT_F_R = 14,      /* 下降沿/上升沿中断 */
 } GPIO_MODE_T;
 
+/**
+  * @brief  使能指定 GPIO 端口时钟
+  * @param  port GPIO 端口
+  * @return 无返回值
+  */
 void BSP_GPIO_ClkEnable(GPIO_TypeDef *port);
+/**
+  * @brief  使能指定定时器时钟
+  * @param  timInstance 定时器
+  * @return 无返回值
+  */
 void BSP_TIM_ClkEnable(TIM_TypeDef *timInstance);
+/**
+  * @brief  使能指定 I2C 时钟
+  * @param  i2cInstance I2C 外设
+  * @return 无返回值
+  */
 void BSP_I2C_ClkEnable(I2C_TypeDef *i2cInstance);
+/**
+  * @brief  使能指定 SPI 时钟
+  * @param  spiInstance SPI 外设
+  * @return 无返回值
+  */
 void BSP_SPI_ClkEnable(SPI_TypeDef *spiInstance);
+/**
+  * @brief  使能指定 USART 时钟
+  * @param  usartInstance USART 外设
+  * @return 无返回值
+  */
 void BSP_USART_ClkEnable(USART_TypeDef *usartInstance);
+/**
+  * @brief  使能指定 DMA 控制器时钟
+  * @param  dmaInstance DMA 控制器
+  * @return 无返回值
+  */
 void BSP_DMA_ClkEnable(DMA_TypeDef *dmaInstance);
 
+/**
+  * @brief  按模式初始化一个 GPIO 引脚
+  * @param  port GPIO 端口
+  * @param  pin 引脚号
+  * @param  mode GPIO 模式
+  * @return 无返回值
+  */
 void BSP_GPIO_Init(GPIO_TypeDef *port, uint16_t pin, GPIO_MODE_T mode);
+/**
+  * @brief  高速模式初始化 GPIO（用于 WS2812 等高频翻转）
+  * @param  port GPIO 端口
+  * @param  pin 引脚号
+  * @param  mode GPIO 模式
+  * @return 无返回值
+  */
 void BSP_GPIO_FastModeInit(GPIO_TypeDef *port, uint16_t pin, GPIO_MODE_T mode);
+/**
+  * @brief  带复用功能号的 GPIO 初始化
+  * @param  port GPIO 端口
+  * @param  pin 引脚号
+  * @param  mode GPIO 模式
+  * @param  alternate 复用功能号
+  * @return 无返回值
+  */
 void BSP_GPIO_InitEx(GPIO_TypeDef *port, uint16_t pin, GPIO_MODE_T mode, uint32_t alternate);
+/**
+  * @brief  初始化定时器时基并配置中断优先级
+  * @param  timInstance 定时器
+  * @param  timeUs 定时周期（us）
+  * @param  preemption 抢占优先级
+  * @param  sub 子优先级
+  * @return 无返回值
+  */
 void BSP_TIM_Base_Init(TIM_TypeDef *timInstance, uint32_t timeUs, uint8_t preemption, uint8_t sub);
 
+/**
+  * @brief  配置并使能一个中断向量
+  * @param  irq 中断号
+  * @param  preemption 抢占优先级
+  * @param  sub 子优先级
+  * @return 无返回值
+  */
 void BSP_NVIC_Init(IRQn_Type irq, uint8_t preemption, uint8_t sub);
 
 /**

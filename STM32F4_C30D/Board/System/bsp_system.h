@@ -45,6 +45,9 @@
 extern "C" {
 #endif
 
+/**
+  * @brief  布尔类型枚举（兼容旧代码）
+  */
 typedef enum tagBoolean_T
 {
     TRUE = 1,
@@ -52,12 +55,47 @@ typedef enum tagBoolean_T
 } Boolean_T;
 
 /* 函数定义 */
+/**
+  * @brief  配置系统时钟到 168 MHz 并初始化 Twiddle 参数
+  * @return 无返回值
+  */
 void System_ClockConfig(void);
+/**
+  * @brief  按依赖顺序初始化所有板级外设与中间件
+  * @return 无返回值
+  */
 void Board_Init(void);
+/**
+  * @brief  断言失败处理：打印出错文件/行号并停机
+  * @param  file 源文件名
+  * @param  line 行号
+  * @return 无返回值
+  */
 void Assert_Failed(char *file, uint32_t line);
 
+/**
+  * @brief  内存拷贝（等价 memcpy）
+  * @param  dst 目标地址
+  * @param  src 源地址
+  * @param  size 字节数
+  * @return 无返回值
+  */
 void Memory_Copy(void *dst, const void *src, size_t size);
+/**
+  * @brief  内存填充（等价 memset）
+  * @param  dst 目标地址
+  * @param  value 填充字节值
+  * @param  size 字节数
+  * @return 无返回值
+  */
 void Memory_Set(void *dst, uint8_t value, size_t size);
+/**
+  * @brief  忽略大小写比较字符串前 maxLen 个字符
+  * @param  str1 字符串1
+  * @param  str2 字符串2
+  * @param  maxLen 最多比较字符数
+  * @return 0=相等，非 0=不等
+  */
 int32_t String_CompareWithoutCase(const char *str1, const char *str2, uint32_t maxLen);
 
 #ifdef __cplusplus

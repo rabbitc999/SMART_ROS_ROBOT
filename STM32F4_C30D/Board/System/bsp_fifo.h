@@ -50,18 +50,99 @@ typedef struct __FIFO_T {
     volatile uint8_t *buffer; /* 数据缓冲区指针 */
 } FIFO_T;
 
+/**
+  * @brief  初始化 FIFO：绑定缓冲区与元素尺寸/容量
+  * @param  fifo FIFO 句柄
+  * @param  buffer 存储缓冲区
+  * @param  elementSize 单个元素字节数
+  * @param  elementCount 逻辑容量
+  * @return 无返回值
+  */
 void FIFO_Init(FIFO_T *fifo, uint8_t *buffer, uint32_t elementSize, uint32_t elementCount);
+/**
+  * @brief  获取 FIFO 逻辑容量
+  * @param  fifo FIFO 句柄
+  * @return 容量（元素个数）
+  */
 uint32_t FIFO_GetCapacity(FIFO_T *fifo);
+/**
+  * @brief  获取 FIFO 当前元素数量
+  * @param  fifo FIFO 句柄
+  * @return 当前元素数
+  */
 uint32_t FIFO_GetLength(FIFO_T *fifo);
+/**
+  * @brief  判断 FIFO 是否为空
+  * @param  fifo FIFO 句柄
+  * @return 1=空，0=非空
+  */
 uint32_t FIFO_IsEmpty(FIFO_T *fifo);
+/**
+  * @brief  获取 FIFO 剩余可写空间（元素数）
+  * @param  fifo FIFO 句柄
+  * @return 剩余空间
+  */
 uint32_t FIFO_GetRemain(FIFO_T *fifo);
+/**
+  * @brief  判断 FIFO 是否已满
+  * @param  fifo FIFO 句柄
+  * @return 1=满，0=未满
+  */
 uint32_t FIFO_IsFull(FIFO_T *fifo);
+/**
+  * @brief  向 FIFO 写入 count 个元素
+  * @param  fifo FIFO 句柄
+  * @param  element 源数据
+  * @param  count 元素个数
+  * @return 1=成功，0=空间不足
+  */
 uint8_t FIFO_WriteBuffer(FIFO_T *fifo, void *element, uint32_t count);
+/**
+  * @brief  从 FIFO 读出 count 个元素并移动读指针
+  * @param  fifo FIFO 句柄
+  * @param  element 输出缓冲区
+  * @param  count 元素个数
+  * @return 实际读出的元素数
+  */
 uint32_t FIFO_ReadBuffer(FIFO_T *fifo, void *element, uint32_t count);
+/**
+  * @brief  从 FIFO 指定偏移读取元素但不移动读指针
+  * @param  fifo FIFO 句柄
+  * @param  element 输出缓冲区
+  * @param  index 起始偏移
+  * @param  count 元素个数
+  * @return 实际读出的元素数
+  */
 uint32_t FIFO_GetBuffer(FIFO_T *fifo, void *element, uint32_t index, uint32_t count);
+/**
+  * @brief  从 FIFO 读出并丢弃 count 个元素
+  * @param  fifo FIFO 句柄
+  * @param  element 输出缓冲区
+  * @param  count 元素个数
+  * @return 实际移动的元素数
+  */
 uint32_t FIFO_MoveBuffer(FIFO_T *fifo, void *element, uint32_t count);
+/**
+  * @brief  写入失败时先丢弃旧元素再写（覆盖最旧数据）
+  * @param  fifo FIFO 句柄
+  * @param  element 源数据
+  * @param  count 元素个数
+  * @return 写入的元素数
+  */
 uint32_t FIFO_WriteOrMove(FIFO_T *fifo, void *element, uint32_t count);
+/**
+  * @brief  用 KMP 判断 FIFO 中是否包含指定字节模式
+  * @param  fifo FIFO 句柄
+  * @param  pattern 待匹配模式
+  * @param  patternSize 模式字节数
+  * @return 1=包含，0=不包含
+  */
 uint32_t FIFO_IsContains(FIFO_T *fifo, const void *pattern, uint32_t patternSize);
+/**
+  * @brief  清空 FIFO（复位读写指针）
+  * @param  fifo FIFO 句柄
+  * @return 无返回值
+  */
 void FIFO_Clear(FIFO_T *fifo);
 
 #ifdef __cplusplus

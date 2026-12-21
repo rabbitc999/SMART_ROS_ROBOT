@@ -1036,6 +1036,13 @@ static const char *AstKindName(int k)
 /* Print one AST subtree, indented. Bounded by depth so a malformed tree cannot
  * spin forever. Uses CMD_PrintErr so it goes to stderr and reaches the serial
  * console exactly like other diagnostics. */
+/**
+ * @brief  递归打印一棵 AST 子树（带缩进，走 stderr 输出）
+ * @param  node: 根节点句柄
+ * @param  depth: 当前深度（限制递归上限，防止畸形树无限打转）
+ * @retval 无
+ * @note   用 CMD_PrintErr 输出，与其他诊断信息一样经串口到达 PC。
+ */
 static void AstDump(int node, int depth)
 {
     const ShAstNode_T *n;
@@ -1058,6 +1065,12 @@ static void AstDump(int node, int depth)
     AstDump(n->rhs, depth + 1);
 }
 
+/**
+ * @brief  把表达式文本预编译成字节码缓存（加速重复求值）
+ * @param  text: 表达式文本
+ * @param  code: 输出字节码结构
+ * @retval 0 成功；负数表示编译失败
+ */
 int Felis_CompileExprCode(const char *text, ExprCode_T *code)
 {
     FelisValue_T root = -1;
@@ -1456,6 +1469,15 @@ static int CheckNode(int idx, FelisCheckVarFn onVar,
     }
 }
 
+/**
+ * @brief  遍历参数链表，逐个校验其表达式子树中的变量与调用
+ * @param  idx 参数链表头节点下标
+ * @param  onVar 变量校验回调
+ * @param  onCall 调用校验回调
+ * @param  ud 用户数据
+ * @param  depth 递归深度
+ * @retval 0 全部通过；-1 校验失败
+ */
 static int CheckArgList(int idx, FelisCheckVarFn onVar,
                         FelisCheckCallFn onCall, void *ud, int depth)
 {

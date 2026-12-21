@@ -24,6 +24,9 @@ extern "C" {
  * 只收 ord(ch) > 0x7F 的字符。改完上屏文案重跑脚本即可。
  */
 
+/**
+  * @brief  中文点阵字模结构：字符编码与字模数据
+  */
 typedef struct
 {
     uint8_t Data[32];

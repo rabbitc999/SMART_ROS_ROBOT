@@ -34,6 +34,9 @@ extern "C" {
  */
 
 /* 解算模式 */
+/**
+  * @brief  姿态解算模式：6 轴（加速度+陀螺）或 9 轴（再加磁力计）
+  */
 typedef enum __AttitudeMode_T
 {
     ATTITUDE_MODE_6AXIS = 0, /* 加速度 + 陀螺，默认 */
@@ -41,6 +44,9 @@ typedef enum __AttitudeMode_T
 } AttitudeMode_T;
 
 /* 运行状态 */
+/**
+  * @brief  姿态解算运行状态：无 IMU / 校准中 / 正常运行
+  */
 typedef enum __AttitudeStatus_T
 {
     ATTITUDE_STATUS_NO_IMU = 0,   /* IMU 不可用 */
@@ -49,6 +55,9 @@ typedef enum __AttitudeStatus_T
 } AttitudeStatus_T;
 
 /* 欧拉角，单位度 */
+/**
+  * @brief  欧拉角结构，三个角单位均为度
+  */
 typedef struct __AttitudeAngle_T
 {
     float roll;   /* 绕 X 轴，右倾为正 */
@@ -63,19 +72,74 @@ typedef struct __AttitudeAngle_T
 #define ATTITUDE_MAG_DIV            4U     /* 磁力计降频读取，每 4 拍一次 */
 #define ATTITUDE_MAG_FIELD_UT       45.0f  /* 地磁总场参考值，用于剔除异常读数 */
 
+/**
+  * @brief  初始化姿态解算，首次使用前需静止完成陀螺零偏校准
+  * @return 无返回值
+  */
 void   Attitude_Init(void);
+/**
+  * @brief  姿态解算主步进，由普通任务周期调用（20 ms）
+  * @return 无返回值
+  */
 void   Attitude_Step(void);
+/**
+  * @brief  复位姿态状态，重新进入零偏校准流程
+  * @return 无返回值
+  */
 void   Attitude_Reset(void);
+/**
+  * @brief  切换 6 轴 / 9 轴解算模式
+  * @param  mode 目标解算模式
+  * @return 无返回值
+  */
 void   Attitude_SetMode(AttitudeMode_T mode);
+/**
+  * @brief  获取当前解算模式
+  * @return 当前解算模式
+  */
 AttitudeMode_T Attitude_GetMode(void);
+/**
+  * @brief  按字符串名称切换解算模式
+  * @param  name 模式名称字符串
+  * @return 1=成功，0=名称无法识别
+  */
 uint8_t Attitude_SetModeByName(const char *name);
+/**
+  * @brief  探测磁力计是否可用并尝试初始化
+  * @return 0=可用，负值=不可用
+  */
 int8_t  Attitude_ProbeMag(void);
 
+/**
+  * @brief  获取当前欧拉角（roll/pitch/yaw，单位度）
+  * @return 指向欧拉角结构体的只读指针
+  */
 const AttitudeAngle_T *Attitude_GetAngle(void);
+/**
+  * @brief  获取当前解算运行状态
+  * @return 当前运行状态枚举
+  */
 AttitudeStatus_T Attitude_GetStatus(void);
+/**
+  * @brief  判断磁力计数据是否可用
+  * @return 1=可用，0=不可用
+  */
 uint8_t Attitude_IsMagUsable(void);
+/**
+  * @brief  获取陀螺零偏校准进度
+  * @return 校准进度值，满值表示完成
+  */
 float   Attitude_GetCalibProgress(void);
+/**
+  * @brief  获取指定轴的陀螺零偏
+  * @param  axis 轴序号，0=x / 1=y / 2=z
+  * @return 该轴的陀螺零偏值
+  */
 float   Attitude_GetGyroBias(uint8_t axis);
+/**
+  * @brief  获取 9 轴 yaw 播种次数（诊断用）
+  * @return 播种累计次数
+  */
 uint16_t Attitude_GetSeedCount(void);
 
 #ifdef __cplusplus

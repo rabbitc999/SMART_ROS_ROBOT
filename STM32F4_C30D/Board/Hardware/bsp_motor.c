@@ -229,6 +229,7 @@ static void Motor_WriteChannel(MotorSelect_T index, uint16_t forwardCcr, uint16_
     {
     case MOTOR_A:
     {
+// A 电机：正转通道写满占空，反转通道写互补值（TB6612 双输入）
         TIM10->CCR1 = forwardCcr;
         TIM11->CCR1 = reverseCcr;
         break;
@@ -285,6 +286,7 @@ void Motor_SetPWM(MotorSelect_T index, int16_t pwm)
     /* 按方向表取反：调用方永远用「正数 = 前进」的语义，实物极性在这一处兜住 */
     if (s_MotorDirMap[index] < 0)
     {
+// 极性统一在这里取反：调用方永远用“正数=前进”，实物接线差异在此抹平
         pwm = (int16_t)(-pwm);
     }
 
@@ -295,6 +297,7 @@ void Motor_SetPWM(MotorSelect_T index, int16_t pwm)
     {
         speed = 0;
     }
+// 取补值：由 ARR 减去占空，得到另一路输入通道的比较值
     reduced = MOTOR_TIM_PERIOD - speed;
 
     switch (s_MotorMode)

@@ -58,6 +58,9 @@ extern "C" {
  * LOCAL 时完全不看超时；一旦收到 HEX 0x05 就切成 HOST 并开始计超时，
  * 超时或任何本地停车动作都会切回 LOCAL。
  */
+/**
+  * @brief  底盘速度控制源：本地（LOCAL）或上位机（HOST）
+  */
 typedef enum __ChassisSource_T
 {
     CHASSIS_SRC_LOCAL = 0,
@@ -88,6 +91,9 @@ typedef enum __ChassisSource_T
 #define CHASSIS_LEFT                0U   /* A 路 */
 #define CHASSIS_RIGHT               1U   /* B 路 */
 
+/**
+  * @brief  底盘状态快照结构：速度、里程与航向等
+  */
 typedef struct __ChassisState_T
 {
     float    wheelMps[2];    /* [0] 左轮 [1] 右轮，单位 m/s */
@@ -103,8 +109,20 @@ typedef struct __ChassisState_T
     float    countsPerMeter; /* 调试：当前生效的每米脉冲 */
 } ChassisState_T;
 
+/**
+  * @brief  初始化差速底盘：加载标定参数与里程清零
+  * @return 无返回值
+  */
 void Chassis_Init(void);
+/**
+  * @brief  底盘速度环步进，由 20 ms 硬实时任务调用
+  * @return 无返回值
+  */
 void Chassis_Step(void);          /* 硬实时任务调用：每 20ms 一次 */
+/**
+  * @brief  主循环调用：把校准报告从内部缓冲发出去
+  * @return 无返回值
+  */
 void Chassis_PollReport(void);    /* 主循环调用：把校准报告发出去 */
 
 /*
@@ -112,31 +130,108 @@ void Chassis_PollReport(void);    /* 主循环调用：把校准报告发出去 */
  * reportCom 为结果回报的串口号，传 0 表示不打印。
  * 返回 0 表示已启动，1 车正在运行、2 安全闸未开放、3 已在标定中。
  */
+/**
+  * @brief  启动底盘速度环标定
+  * @param  reportCom 标定报告输出串口
+  * @return 1=已启动，0=正被遥控占用
+  */
 uint8_t Chassis_CalibStart(uint8_t reportCom);
+/**
+  * @brief  中止当前标定
+  * @return 无返回值
+  */
 void    Chassis_CalibAbort(void);
+/**
+  * @brief  判断是否处于标定中
+  * @return 1=标定中，0=否
+  */
 uint8_t Chassis_IsCalibrating(void);
 
 /*
  * 设置底盘目标速度。lineMps 为前进方向线速度，angularRps 为自转角速度。
  * 两者同时为 0 等价于 Chassis_Stop()。
  */
+/**
+  * @brief  设置底盘目标速度（本地控制源，无看门狗）
+  * @param  lineMps 目标线速度，m/s
+  * @param  angularRps 目标角速度，rad/s
+  * @return 无返回值
+  */
 void Chassis_SetVelocity(float lineMps, float angularRps);   /* 本地控制源 */
+/**
+  * @brief  设置底盘目标速度（上位机控制源，带看门狗）
+  * @param  lineMps 目标线速度，m/s
+  * @param  angularRps 目标角速度，rad/s
+  * @return 无返回值
+  */
 void Chassis_SetHostVelocity(float lineMps, float angularRps); /* 上位机控制源，带看门狗 */
+/**
+  * @brief  停止底盘（断输出高阻滑行）
+  * @return 无返回值
+  */
 void Chassis_Stop(void);
 
 /* 控制源与看门狗状态，供 motor 命令与上位机排查 */
+/**
+  * @brief  获取当前控制源（本地/上位机）
+  * @return 当前控制源枚举
+  */
 ChassisSource_T Chassis_GetSource(void);
+/**
+  * @brief  获取上位机看门狗累计触发次数
+  * @return 累计触发次数
+  */
 uint32_t        Chassis_GetHostTimeoutCount(void);  /* 看门狗累计触发次数 */
+/**
+  * @brief  获取当前生效的看门狗超时阈值
+  * @return 超时阈值，单位 ms
+  */
 uint32_t        Chassis_GetHostGuardMs(void);       /* 当前生效的超时阈值 */
+/**
+  * @brief  获取距上一次上位机速度帧的毫秒数
+  * @return 静默时长，单位 ms
+  */
 uint32_t        Chassis_GetHostSilenceMs(void);     /* 距上一次 0x05 的毫秒数 */
 
+/**
+  * @brief  获取当前底盘状态快照（速度/里程/姿态等）
+  * @return 指向状态结构体的只读指针
+  */
 const ChassisState_T *Chassis_GetState(void);
+/**
+  * @brief  获取当前目标线速度
+  * @return 目标线速度，m/s
+  */
 float   Chassis_GetTargetLinear(void);
+/**
+  * @brief  获取当前目标角速度
+  * @return 目标角速度，rad/s
+  */
 float   Chassis_GetTargetAngular(void);
+/**
+  * @brief  判断底盘是否有非零目标速度
+  * @return 1=有速度指令，0=静止
+  */
 uint8_t Chassis_IsActive(void);
+/**
+  * @brief  参数区改动后刷新每米计数等标定值
+  * @return 无返回值
+  */
 void    Chassis_ReloadCalibration(void); /* 参数区改动后刷新每米计数 */
+/**
+  * @brief  里程与航向清零
+  * @return 无返回值
+  */
 void    Chassis_ResetOdometry(void);      /* 里程与航向清零（调试/上车前） */
+/**
+  * @brief  判断每米计数是否来自参数区标定值
+  * @return 1=已标定，0=默认值
+  */
 uint8_t Chassis_IsCalibrated(void);   /* 每米计数是否来自参数区标定值 */
+/**
+  * @brief  获取当前每米编码计数
+  * @return 每米计数
+  */
 float   Chassis_GetCountsPerMeter(void);
 
 #ifdef __cplusplus

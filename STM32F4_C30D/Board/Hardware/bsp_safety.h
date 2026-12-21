@@ -83,6 +83,9 @@ extern "C" {
 #endif
 
 /* 急停状态 */
+/**
+  * @brief  急停状态机状态枚举
+  */
 typedef enum __SafetyEstopState_T
 {
     SAFETY_ESTOP_ARMED = 0,      /* 正常，等待触发 */
@@ -90,17 +93,61 @@ typedef enum __SafetyEstopState_T
     SAFETY_ESTOP_LATCHED         /* 已锁存，等待长按恢复 */
 } SafetyEstopState_T;
 
+/**
+  * @brief  初始化安全输入：使能开关（PD3）与急停（PE0）
+  * @return 无返回值
+  */
 void Safety_Init(void);
+/**
+  * @brief  安全采样与状态机节拍，由 5 ms 硬实时任务调用
+  * @return 无返回值
+  */
 void Safety_Step(void);   /* 硬实时任务调用：每 5ms 一次 */
 
+/**
+  * @brief  判断电机是否被允许输出（使能使能且未急停）
+  * @return 1=允许，0=禁止
+  */
 uint8_t Safety_IsMotorEnabled(void);              /* 1：使能开关在 ON 且未急停 */
+/**
+  * @brief  判断当前是否处于急停锁存或等待松手状态
+  * @return 1=急停中，0=正常
+  */
 uint8_t Safety_IsEstopped(void);                  /* 1：急停锁存或等待松手中 */
+/**
+  * @brief  获取急停状态机的当前状态
+  * @return 急停状态枚举
+  */
 SafetyEstopState_T Safety_GetEstopState(void);
+/**
+  * @brief  获取急停累计触发次数
+  * @return 累计触发次数
+  */
 uint32_t Safety_GetEstopTripCount(void);          /* 累计触发次数 */
+/**
+  * @brief  获取使能开关累计切换次数（诊断用）
+  * @return 累计切换次数
+  */
 uint32_t Safety_GetEnableSwitchCount(void);       /* 使能开关累计切换次数（诊断用） */
+/**
+  * @brief  获取使能开关去抖后的电平（1=使能）
+  * @return 使能电平：1=使能，0=失能
+  */
 uint8_t  Safety_GetEnableLevel(void);            /* 使能开关去抖后的电平，1=使能；不含急停判断 */
+/**
+  * @brief  获取急停当前已按住时长
+  * @return 已按住时长，单位 ms
+  */
 uint16_t Safety_GetEstopHoldMs(void);             /* 当前已按住时长，可用于进度显示 */
+/**
+  * @brief  获取解除急停所需的长按时长
+  * @return 目标时长，单位 ms
+  */
 uint16_t Safety_GetEstopHoldTargetMs(void);       /* 恢复所需时长，同上 */
+/**
+  * @brief  命令层强制解除急停（等价长按满时长）
+  * @return 无返回值
+  */
 void Safety_ClearEstop(void);                     /* 命令层强制解锁，等价长按满时长 */
 
 #ifdef __cplusplus

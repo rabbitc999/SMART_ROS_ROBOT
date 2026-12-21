@@ -50,6 +50,9 @@ extern "C" {
 #define SERVO_GRIPPER_PERCENT_MAX    75U
 
 /* 机械臂自由度：4 关节 + 1 爪子（无转向自由度） */
+/**
+  * @brief  机械臂关节枚举，映射到具体舵机 ID
+  */
 typedef enum __ServoJoint_T
 {
     SERVO_JOINT_BASE,     /* 底座关节  */
@@ -60,19 +63,97 @@ typedef enum __ServoJoint_T
     SERVO_JOINT_COUNT
 } ServoJoint_T;
 
+/**
+  * @brief  初始化舵机串口（UART4）
+  * @return 无返回值
+  */
 void Servo_Init(void);
+/**
+  * @brief  获取指定关节对应的舵机 ID
+  * @param  joint 关节编号
+  * @return 舵机 ID
+  */
 uint8_t Servo_GetId(ServoJoint_T joint);
+/**
+  * @brief  把关节角裁剪到软限位范围内
+  * @param  joint 关节编号
+  * @param  angle 输入角度（度）
+  * @return 裁剪后的角度
+  */
 float Servo_ClampAngle(ServoJoint_T joint, float angle);
+/**
+  * @brief  按关节安装方向修正角度符号
+  * @param  joint 关节编号
+  * @param  angle 输入角度（度）
+  * @return 修正后的角度
+  */
 float Servo_ApplyDirection(ServoJoint_T joint, float angle);
+/**
+  * @brief  把通用角度换算为舵机脉宽（us）
+  * @param  angle 角度，单位度
+  * @return 脉宽，单位 us
+  */
 uint16_t Servo_AngleToPulse(float angle);
+/**
+  * @brief  把指定关节角换算为脉宽（含限位与方向）
+  * @param  joint 关节编号
+  * @param  angle 关节角（度）
+  * @return 脉宽，单位 us
+  */
 uint16_t Servo_JointAngleToPulse(ServoJoint_T joint, float angle);
+/**
+  * @brief  向指定 ID 舵机下发脉宽与运行时间
+  * @param  servoId 舵机 ID
+  * @param  pulseUs 目标脉宽（us）
+  * @param  timeMs 运行时间（ms）
+  * @return 无返回值
+  */
 void Servo_SetPulse(uint8_t servoId, uint16_t pulseUs, uint16_t timeMs);
+/**
+  * @brief  按关节设置角度并下发
+  * @param  joint 关节编号
+  * @param  angle 目标角度（度）
+  * @param  timeMs 运行时间（ms）
+  * @return 无返回值
+  */
 void Servo_SetAngle(ServoJoint_T joint, float angle, uint16_t timeMs);
+/**
+  * @brief  设置夹爪开合百分比对应的舵机角度
+  * @param  percent 开合百分比，0~100
+  * @param  timeMs 运行时间（ms）
+  * @return 无返回值
+  */
 void Servo_SetGripper(uint8_t percent, uint16_t timeMs);
+/**
+  * @brief  批量下发多个关节角
+  * @param  angles 角度数组
+  * @param  timeMs 运行时间（ms）
+  * @return 无返回值
+  */
 void Servo_SetAllAngle(float *angles, uint16_t timeMs);
+/**
+  * @brief  组装并发送一条舵机控制帧
+  * @param  servoId 舵机 ID
+  * @param  pulseUs 目标脉宽（us）
+  * @param  timeMs 运行时间（ms）
+  * @return 无返回值
+  */
 void Servo_SendCommand(uint8_t servoId, uint16_t pulseUs, uint16_t timeMs);
+/**
+  * @brief  原样发送一条舵机命令字符串
+  * @param  command 命令字符串
+  * @return 无返回值
+  */
 void Servo_SendRaw(char *command);
+/**
+  * @brief  使所有舵机掉力停止
+  * @return 无返回值
+  */
 void Servo_StopAll(void);
+/**
+  * @brief  复位所有舵机到中位
+  * @return 无返回值
+  */
 void Servo_Reset(void);
 
 #ifdef __cplusplus

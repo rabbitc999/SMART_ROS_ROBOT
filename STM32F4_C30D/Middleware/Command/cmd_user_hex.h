@@ -7,6 +7,11 @@
 extern "C" {
 #endif
 
+/**
+  * @brief  注册用户级 HEX 命令处理函数（0x05~0x0F）到命令分发表
+  * @param  无
+  * @retval 无
+  */
 void CMD_HexProcInit(void);
 
 /* 发送一帧板级状态数据（同时服务 0x03 查询与 0x04 周期广播） */

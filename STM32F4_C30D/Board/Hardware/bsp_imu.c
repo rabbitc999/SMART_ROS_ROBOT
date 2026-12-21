@@ -78,6 +78,12 @@ static uint8_t s_ScanCount = 0U;
   */
 static void Imu_MagCalFeed(float x, float y, float z);
 
+/**
+  * @brief  把两个字节组装成有符号 16 位数
+  * @param  high 高字节
+  * @param  low 低字节
+  * @return 组合后的有符号值
+  */
 static int16_t Imu_MakeInt16(uint8_t high, uint8_t low)
 {
     return (int16_t)(((uint16_t)high << 8) | (uint16_t)low);

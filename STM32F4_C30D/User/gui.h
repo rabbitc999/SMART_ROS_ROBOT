@@ -150,27 +150,130 @@ typedef struct __GUI_PageDef_T
 
 /* ---------------- 对外接口 ---------------- */
 
+/**
+ * @brief  OLED 菜单框架初始化：建立初始页面（开机画面）
+ * @param  无
+ * @retval 无
+ */
 void GUI_Init(void);                     /* 建初始页面，之后由 GUI_Step 推进 */
+/**
+ * @brief  OLED 菜单周期任务（Display_Task 每 100 ms 调用）
+ * @param  无
+ * @retval 无
+ */
 void GUI_Step(void);                     /* Display_Task 每 100 ms 调用一次 */
+/**
+ * @brief  投递一个按键语义事件到菜单（由 App_KeyPoll 调用）
+ * @param  key: 按键语义枚举
+ * @retval 无
+ */
 void GUI_KeyPost(GUI_Key_T key);         /* App_KeyPoll() 投递按键事件 */
+/**
+ * @brief  标记立即重绘一次，供异步事件刷新界面
+ * @param  无
+ * @retval 无
+ */
 void GUI_Invalidate(void);               /* 立即重绘一次，供异步事件使用 */
 
 /* ---------------- 页面内部使用的导航与绘制工具 ---------------- */
 
+/**
+ * @brief  压栈进入子页
+ * @param  page: 目标页编号
+ * @param  arg: 页面参数
+ * @retval 无
+ */
 void GUI_Goto(uint16_t page, uint16_t arg);    /* 压栈进入子页 */
+/**
+ * @brief  原地换页，不改变导航栈深度
+ * @param  page: 目标页编号
+ * @param  arg: 页面参数
+ * @retval 无
+ */
 void GUI_Replace(uint16_t page, uint16_t arg); /* 原地换页，不改变栈深 */
+/**
+ * @brief  弹栈返回上一级，栈空时无动作
+ * @param  无
+ * @retval 无
+ */
 void GUI_Back(void);                           /* 弹栈返回，栈空时无动作 */
+/**
+ * @brief  清空导航栈直接回主菜单
+ * @param  无
+ * @retval 无
+ */
 void GUI_GotoHome(void);                       /* 清栈回主菜单 */
 
+/**
+ * @brief  绘制反白标题栏，info 右对齐
+ * @param  title: 标题文字
+ * @param  info: 右侧信息文字
+ * @retval 无
+ */
 void GUI_DrawTitle(const char *title, const char *info); /* 反白标题栏，info 右对齐 */
+/**
+ * @brief  绘制一行列表文字
+ * @param  row: 行号（0~2）
+ * @param  text: 行文字
+ * @param  highlight: 1 反白选中
+ * @retval 无
+ */
 void GUI_DrawRow(uint8_t row, const char *text, uint8_t highlight);
+/**
+ * @brief  填充矩形区域（on=1 点亮像素）
+ * @param  x,y: 左上角坐标
+ * @param  width,height: 宽高
+ * @param  on: 1 点亮 / 0 熄灭
+ * @retval 无
+ */
 void GUI_FillRect(int16_t x, int16_t y, uint8_t width, uint8_t height, uint8_t on);
+/**
+ * @brief  绘制矩形边框
+ * @param  x,y: 左上角坐标
+ * @param  width,height: 宽高
+ * @retval 无
+ */
 void GUI_DrawBorder(int16_t x, int16_t y, uint8_t width, uint8_t height);
+/**
+ * @brief  绘制百分比进度条
+ * @param  x,y: 左上角坐标
+ * @param  width,height: 宽高
+ * @param  percent: 百分比 0~100
+ * @retval 无
+ */
 void GUI_DrawBar(int16_t x, int16_t y, uint8_t width, uint8_t height, uint8_t percent);
+/**
+ * @brief  绘制电池图标（不占中文字模）
+ * @param  x,y: 左上角坐标
+ * @param  percent: 电量百分比 0~100
+ * @retval 无
+ */
 void GUI_DrawBatteryIcon(int16_t x, int16_t y, uint8_t percent);
+/**
+ * @brief  绘制 WiFi 信号图标（不占中文字模）
+ * @param  x,y: 左上角坐标
+ * @param  level: 信号格数 0~4
+ * @retval 无
+ */
 void GUI_DrawWifiIcon(int16_t x, int16_t y, uint8_t level);
 
+/**
+ * @brief  把浮点数格式化到缓冲区（定点小数位）
+ * @param  dst: 输出缓冲
+ * @param  size: 缓冲大小
+ * @param  value: 数值
+ * @param  decimals: 小数位数
+ * @retval 无
+ */
 void GUI_FmtFloat(char *dst, uint32_t size, float value, uint8_t decimals);
+/**
+ * @brief  把整数按指定宽度格式化到缓冲区
+ * @param  dst: 输出缓冲
+ * @param  size: 缓冲大小
+ * @param  value: 数值
+ * @param  width: 最小宽度（不足补空格）
+ * @retval 无
+ */
 void GUI_FmtInt(char *dst, uint32_t size, int32_t value, uint8_t width);
 
 #ifdef __cplusplus

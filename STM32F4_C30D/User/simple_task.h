@@ -578,24 +578,71 @@ void Task_SetErrorCallback(TaskErrorCallback callback);
 /**
  * @brief 设置任务用户状态
  */
+/**
+ * @brief  设置任务的用户自定义状态字
+ * @param  taskPtr: 任务指针
+ * @param  state: 状态值
+ * @retval 无
+ */
 void Task_SetUserState(Task_T *taskPtr, uint16_t state);
+/**
+ * @brief  读取任务的用户自定义状态字
+ * @param  taskPtr: 任务指针
+ * @retval 状态值；任务无效返回 0
+ */
 uint16_t Task_GetUserState(Task_T *taskPtr);
 #define T_STA(x) ((x)->currentTask->userState)
 #endif
 
 #if TASK_USE_USER_PARAM
+/**
+ * @brief  设置任务携带的用户参数指针
+ * @param  taskPtr: 任务指针
+ * @param  userParam: 用户参数指针
+ * @retval 无
+ */
 void Task_SetUserParam(Task_T *taskPtr, void *userParam);
+/**
+ * @brief  读取任务携带的用户参数指针
+ * @param  taskPtr: 任务指针
+ * @retval 用户参数指针；任务无效返回 NULL
+ */
 void *Task_GetUserParam(Task_T *taskPtr);
 #endif
 
 #if TASK_USE_TASK_NAME
+/**
+ * @brief  设置任务名字符串指针（仅保存指针，不拷贝内容）
+ * @param  taskPtr: 任务指针
+ * @param  taskName: 任务名字符串
+ * @retval 无
+ */
 void Task_SetTaskName(Task_T *taskPtr, const char *taskName);
+/**
+ * @brief  读取任务名字符串
+ * @param  taskPtr: 任务指针
+ * @retval 任务名指针；任务无效返回 NULL
+ */
 const char *Task_GetTaskName(Task_T *taskPtr);
 #endif
 
 #if TASK_USE_REAL_TASK_TIMER
+/**
+ * @brief  开始一段代码段的执行计时（打时间戳）
+ * @param  无
+ * @retval 无
+ */
 void Task_ReadTimeTaskBegin(void);
+/**
+ * @brief  结束计时并把本段耗时累加到总运行时间
+ * @param  无
+ * @retval 无
+ */
 void Task_ReadTimeTaskEnd(void);
+/**
+ * @brief  读取实时任务累计耗时
+ * @retval 累计耗时（时间戳单位）
+ */
 TaskTick_T Task_GetReadTimeTaskRunTick(void);
 #endif
 
@@ -644,16 +691,43 @@ void Task_DeleteHardRealTime(HardRealTimeTask_T *task);
 void Task_SetHardRealTimePeriod(HardRealTimeTask_T *task, uint16_t period);
 
 #if TASK_USE_USER_STATE
+/**
+ * @brief  设置硬实时任务的用户自定义状态字
+ * @param  task: 硬实时任务指针
+ * @param  state: 状态值
+ * @retval 无
+ */
 void Task_SetHardRealTimeUserState(HardRealTimeTask_T *task, uint32_t state);
+/**
+ * @brief  读取硬实时任务的用户自定义状态字
+ * @param  task: 硬实时任务指针
+ * @retval 状态值；任务无效返回 0
+ */
 uint32_t Task_GetHardRealTimeUserState(HardRealTimeTask_T *task);
 #endif
 
 #if TASK_USE_USER_PARAM
+/**
+ * @brief  设置硬实时任务携带的用户参数指针
+ * @param  task: 硬实时任务指针
+ * @param  userParam: 用户参数指针
+ * @retval 无
+ */
 void Task_SetHardRealTimeUserParam(HardRealTimeTask_T *task, void *userParam);
+/**
+ * @brief  读取硬实时任务携带的用户参数指针
+ * @param  task: 硬实时任务指针
+ * @retval 用户参数指针；任务无效返回 NULL
+ */
 void *Task_GetHardRealTimeUserParam(HardRealTimeTask_T *task);
 #endif
 
 #if TASK_USE_TASK_NAME
+/**
+ * @brief  读取硬实时任务名字符串
+ * @param  task: 硬实时任务指针
+ * @retval 任务名指针；任务无效返回 NULL
+ */
 const char *Task_GetHardRealTimeTaskName(HardRealTimeTask_T *task);
 #endif
 

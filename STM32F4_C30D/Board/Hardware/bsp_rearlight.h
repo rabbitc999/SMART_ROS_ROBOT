@@ -30,6 +30,9 @@ extern "C" {
 /* 闪灯节奏：20ms 一拍，20 拍 = 400ms，与 H743 版 updateTime 一致 */
 #define REAR_LIGHT_BLINK_TICKS  20U
 
+/**
+  * @brief  后照灯工作模式枚举：off / auto / custom
+  */
 typedef enum __RearLightMode_T
 {
     REAR_LIGHT_MODE_OFF = 0,   /* 常灭 */
@@ -37,15 +40,66 @@ typedef enum __RearLightMode_T
     REAR_LIGHT_MODE_CUSTOM     /* 自定义：串口指定颜色常亮 */
 } RearLightMode_T;
 
+/**
+  * @brief  初始化后照灯（WS2812），默认熄灭
+  * @return 无返回值
+  */
 void            RearLight_Init(void);
+/**
+  * @brief  后照灯状态机节拍，由 20 ms 任务调用
+  * @return 无返回值
+  */
 void            RearLight_Tick(void);              /* 20ms 任务调用 */
+/**
+  * @brief  设置后照灯工作模式（off/auto/custom）
+  * @param  mode 目标模式
+  * @return 无返回值
+  */
 void            RearLight_SetMode(RearLightMode_T mode);
+/**
+  * @brief  获取后照灯当前工作模式
+  * @return 当前工作模式
+  */
 RearLightMode_T RearLight_GetMode(void);
+/**
+  * @brief  设置后照灯亮度百分比
+  * @param  percent 亮度百分比，0~100
+  * @return 无返回值
+  */
 void            RearLight_SetBrightness(uint8_t percent);
+/**
+  * @brief  获取后照灯亮度百分比
+  * @return 亮度百分比，0~100
+  */
 uint8_t         RearLight_GetBrightness(void);
+/**
+  * @brief  设置自定义颜色分量并切到 custom 模式
+  * @param  r 红色分量，0~255
+  * @param  g 绿色分量，0~255
+  * @param  b 蓝色分量，0~255
+  * @return 无返回值
+  */
 void            RearLight_SetColor(uint8_t r, uint8_t g, uint8_t b);
+/**
+  * @brief  读取当前颜色分量
+  * @param  r 输出：红色分量
+  * @param  g 输出：绿色分量
+  * @param  b 输出：蓝色分量
+  * @return 无返回值
+  */
 void            RearLight_GetColor(uint8_t *r, uint8_t *g, uint8_t *b);
+/**
+  * @brief  把后照灯模式转换为中文名称
+  * @param  mode 目标模式
+  * @return 模式对应的名称字符串
+  */
 const char     *RearLight_ModeName(RearLightMode_T mode);
+/**
+  * @brief  把字符串解析为后照灯模式
+  * @param  text 模式名称字符串
+  * @param  mode 输出：解析得到的模式
+  * @return 1=解析成功，0=无法识别
+  */
 uint8_t         RearLight_ParseMode(const char *text, RearLightMode_T *mode);
 
 #ifdef __cplusplus

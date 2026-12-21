@@ -87,22 +87,118 @@ int FLA_Mark(void);
 void FLA_ResetTo(int mark);
 
 /* 节点构造函数：返回节点下标；池溢出返回 -1 */
+/**
+ * @brief  构造整数字面量节点
+ * @param  v: 整数值
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Int(int32_t v);
+/**
+ * @brief  构造浮点字面量节点
+ * @param  v: 浮点值
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Float(float v);
+/**
+ * @brief  构造字符串字面量节点（以零结尾串复制）
+ * @param  s: 字符串指针
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Str(const char *s);
+/**
+ * @brief  构造字符串字面量节点（指定长度，可含二进制）
+ * @param  s: 字符串指针
+ * @param  n: 字节数
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Str_n(const char *s, size_t n);
+/**
+ * @brief  构造变量引用节点
+ * @param  name: 变量名
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Var(const char *name);
+/**
+ * @brief  构造二元运算节点
+ * @param  op: 运算符编码
+ * @param  lhs: 左子节点下标
+ * @param  rhs: 右子节点下标
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Bin(int op, int lhs, int rhs);
+/**
+ * @brief  构造一元运算节点
+ * @param  op: 运算符编码
+ * @param  operand: 操作数节点下标
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Unary(int op, int operand);
+/**
+ * @brief  构造数组字面量节点
+ * @param  arglist: 参数链表节点下标
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Array(int arglist);
+/**
+ * @brief  构造元组字面量节点
+ * @param  arglist: 参数链表节点下标
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Tuple(int arglist);
+/**
+ * @brief  构造函数调用节点
+ * @param  nameNode: 函数名节点下标
+ * @param  arglist: 参数链表节点下标
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Call(int nameNode, int arglist);
+/**
+ * @brief  构造方法调用 obj.method(args) 节点
+ * @param  obj: 对象表达式节点下标
+ * @param  nameNode: 方法名节点下标
+ * @param  arglist: 参数链表节点下标
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Method(int obj, int nameNode, int arglist);
+/**
+ * @brief  构造索引 obj[key] 节点
+ * @param  obj: 对象表达式节点下标
+ * @param  key: 键表达式节点下标
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Index(int obj, int key);
+/**
+ * @brief  构造参数链表节点（单向链接到下一项）
+ * @param  expr: 参数表达式节点下标
+ * @param  next: 下一项节点下标，-1 结束
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Arg(int expr, int next);
+/**
+ * @brief  构造字典键值对节点
+ * @param  key: 键节点下标
+ * @param  value: 值节点下标
+ * @param  next: 下一对节点下标，-1 结束
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_KV(int key, int value, int next);
+/**
+ * @brief  构造字典字面量节点
+ * @param  kvlist: 键值对链表节点下标
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Dict(int kvlist);
+/**
+ * @brief  构造 nil 字面量节点
+ * @param  无
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Nil(void);
+/**
+ * @brief  构造错误传播后缀 ? 节点
+ * @param  operand: 操作数节点下标
+ * @retval 节点下标；池溢出返回 -1
+ */
 int FLA_Try(int operand);
 
 /**

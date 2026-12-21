@@ -276,6 +276,9 @@ static float Chassis_SpeedLoop(uint8_t index, float dtSec)
  * 0 的语义是"没量过，别用"，和 SpeedLoop 里 deadZone > 0 才加前馈一致。
  */
 
+/**
+  * @brief  底盘标定流程状态枚举
+  */
 typedef enum __CalState_T
 {
     CAL_STATE_IDLE = 0,
@@ -673,6 +676,11 @@ static void Chassis_CalibStep(void)
     }
 }
 
+/**
+  * @brief  启动底盘速度环标定
+  * @param  reportCom 标定报告输出串口
+  * @return 1=已启动，0=正被遥控占用
+  */
 uint8_t Chassis_CalibStart(uint8_t reportCom)
 {
     uint8_t i;
@@ -708,6 +716,10 @@ uint8_t Chassis_CalibStart(uint8_t reportCom)
     return 0U;
 }
 
+/**
+  * @brief  中止当前标定
+  * @return 无返回值
+  */
 void Chassis_CalibAbort(void)
 {
     if (s_CalState == CAL_STATE_IDLE)
@@ -726,11 +738,19 @@ void Chassis_CalibAbort(void)
     }
 }
 
+/**
+  * @brief  判断是否处于标定中
+  * @return 1=标定中，0=否
+  */
 uint8_t Chassis_IsCalibrating(void)
 {
     return (s_CalState == CAL_STATE_IDLE) ? 0U : 1U;
 }
 
+/**
+  * @brief  初始化差速底盘：加载标定参数与里程清零
+  * @return 无返回值
+  */
 void Chassis_Init(void)
 {
     uint8_t i;
@@ -762,6 +782,10 @@ void Chassis_Init(void)
     s_LastUs = Timer_GetUsTicks();
 }
 
+/**
+  * @brief  底盘速度环步进，由 20 ms 硬实时任务调用
+  * @return 无返回值
+  */
 void Chassis_Step(void)
 {
     uint64_t nowUs;
@@ -875,6 +899,10 @@ void Chassis_Step(void)
     }
 }
 
+/**
+  * @brief  主循环调用：把校准报告从内部缓冲发出去
+  * @return 无返回值
+  */
 void Chassis_PollReport(void)
 {
     if (s_RptPending == 0U)
@@ -932,6 +960,12 @@ static void Chassis_ApplyTarget(float lineMps, float angularRps)
     __set_PRIMASK(primask);
 }
 
+/**
+  * @brief  设置底盘目标速度（本地控制源，无看门狗）
+  * @param  lineMps 目标线速度，m/s
+  * @param  angularRps 目标角速度，rad/s
+  * @return 无返回值
+  */
 void Chassis_SetVelocity(float lineMps, float angularRps)
 {
     /* 本地控制优先：命令、手柄、标定任何一处下发，都一并把控制源切回 LOCAL，
@@ -947,6 +981,12 @@ void Chassis_SetVelocity(float lineMps, float angularRps)
     Chassis_ApplyTarget(lineMps, angularRps);
 }
 
+/**
+  * @brief  设置底盘目标速度（上位机控制源，带看门狗）
+  * @param  lineMps 目标线速度，m/s
+  * @param  angularRps 目标角速度，rad/s
+  * @return 无返回值
+  */
 void Chassis_SetHostVelocity(float lineMps, float angularRps)
 {
     s_Source     = CHASSIS_SRC_HOST;
@@ -957,6 +997,10 @@ void Chassis_SetHostVelocity(float lineMps, float angularRps)
     Chassis_ApplyTarget(lineMps, angularRps);
 }
 
+/**
+  * @brief  停止底盘（断输出高阻滑行）
+  * @return 无返回值
+  */
 void Chassis_Stop(void)
 {
     uint8_t  i;
@@ -991,36 +1035,64 @@ void Chassis_Stop(void)
     Motor_Stop();
 }
 
+/**
+  * @brief  参数区改动后刷新每米计数等标定值
+  * @return 无返回值
+  */
 void Chassis_ReloadCalibration(void)
 {
     Chassis_LoadCalibration();
 }
 
+/**
+  * @brief  获取当前底盘状态快照（速度/里程/姿态等）
+  * @return 指向状态结构体的只读指针
+  */
 const ChassisState_T *Chassis_GetState(void)
 {
     return &s_State;
 }
 
+/**
+  * @brief  获取当前目标线速度
+  * @return 目标线速度，m/s
+  */
 float Chassis_GetTargetLinear(void)
 {
     return s_TargetLinear;
 }
 
+/**
+  * @brief  获取当前目标角速度
+  * @return 目标角速度，rad/s
+  */
 float Chassis_GetTargetAngular(void)
 {
     return s_TargetAngular;
 }
 
+/**
+  * @brief  判断底盘是否有非零目标速度
+  * @return 1=有速度指令，0=静止
+  */
 uint8_t Chassis_IsActive(void)
 {
     return s_Active;
 }
 
+/**
+  * @brief  判断每米计数是否来自参数区标定值
+  * @return 1=已标定，0=默认值
+  */
 uint8_t Chassis_IsCalibrated(void)
 {
     return s_Calibrated;
 }
 
+/**
+  * @brief  获取当前每米编码计数
+  * @return 每米计数
+  */
 float Chassis_GetCountsPerMeter(void)
 {
     return s_CountsPerMeter[CHASSIS_LEFT];
@@ -1058,16 +1130,28 @@ uint32_t Chassis_GetHostGuardMs(void)
     return ms;
 }
 
+/**
+  * @brief  获取当前控制源（本地/上位机）
+  * @return 当前控制源枚举
+  */
 ChassisSource_T Chassis_GetSource(void)
 {
     return s_Source;
 }
 
+/**
+  * @brief  获取上位机看门狗累计触发次数
+  * @return 累计触发次数
+  */
 uint32_t Chassis_GetHostTimeoutCount(void)
 {
     return s_HostTimeouts;
 }
 
+/**
+  * @brief  获取距上一次上位机速度帧的毫秒数
+  * @return 静默时长，单位 ms
+  */
 uint32_t Chassis_GetHostSilenceMs(void)
 {
     uint64_t us;
@@ -1081,6 +1165,10 @@ uint32_t Chassis_GetHostSilenceMs(void)
     return (uint32_t)(us / 1000U);
 }
 
+/**
+  * @brief  里程与航向清零
+  * @return 无返回值
+  */
 void Chassis_ResetOdometry(void)
 {
     uint32_t primask = __get_PRIMASK();

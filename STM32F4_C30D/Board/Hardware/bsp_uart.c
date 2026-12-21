@@ -89,6 +89,7 @@ static void UART_RxDMA_Init(UartBlock_T *block, DMA_TypeDef *dmaInstance, DMA_St
     dmaHandle->Init.MemInc = DMA_MINC_ENABLE;
     dmaHandle->Init.PeriphDataAlignment = DMA_PDATAALIGN_BYTE;
     dmaHandle->Init.MemDataAlignment = DMA_MDATAALIGN_BYTE;
+// 接收用循环模式：RxFIFO 满后 DMA 自动回卷，配合 IDLE 中断收任意长帧
     dmaHandle->Init.Mode = DMA_CIRCULAR;
     dmaHandle->Init.Priority = DMA_PRIORITY_VERY_HIGH;
     dmaHandle->Init.FIFOMode = DMA_FIFOMODE_DISABLE;
@@ -221,6 +222,7 @@ void UART_IdleProcess(UartPort_T comX)
 #if UART_RX_USE_DMA
     /* DMA 模式下 IDLE 由 HAL 的循环游标机制处理，这里不介入 */
 #else
+// 检测 IDLE 标志：一帧结束（总线空闲）才把 DMA 收到的数据推进 RxFIFO
     if ((block->UART_Handle.Instance->SR & USART_SR_IDLE) != 0U)
     {
         uint32_t received;

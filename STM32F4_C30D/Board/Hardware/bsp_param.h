@@ -40,6 +40,9 @@ extern "C" {
  * 字段新增时同步递增 PARAM_VERSION，并在 Param_Load() 里按版本做迁移或回落默认值。
  * CRC 覆盖 crc32 之前的全部字节。
  */
+/**
+  * @brief  参数区数据结构，存于 Flash Sector 7
+  */
 typedef struct __Param_T
 {
     uint32_t magic;                          /* PARAM_MAGIC */
@@ -80,15 +83,53 @@ typedef struct __Param_T
     uint32_t crc32;                          /* 前面所有字节的 CRC32 */
 } Param_T;
 
+/**
+  * @brief  初始化参数区：载入 Flash 参数，无效时填充默认值（不写 Flash）
+  * @return 无返回值
+  */
 void            Param_Init(void);          /* 载入；内容无效则用默认值填 RAM，不写 Flash */
+/**
+  * @brief  把 RAM 中的参数下发到各硬件模块
+  * @return 无返回值
+  */
 void            Param_Apply(void);         /* 把 RAM 参数下发到各模块 */
+/**
+  * @brief  获取当前 RAM 参数的只读指针
+  * @return 指向参数结构体的只读指针
+  */
 const Param_T  *Param_Get(void);
+/**
+  * @brief  把当前 RAM 参数写入 Flash（擦写期间会停车）
+  * @return 0=成功，非 0=擦写失败
+  */
+/**
+  * @brief  获取当前 RAM 参数的可写指针
+  * @return 指向参数结构体的可写指针
+  */
 Param_T        *Param_Working(void);       /* 可写指针，改完记得 Param_Save() */
 
+/**
+  * @brief  把 RAM 参数恢复为出厂默认值，不写 Flash
+  * @return 无返回值
+  */
 void            Param_ResetDefaults(void); /* 只重置 RAM，不动 Flash */
 uint8_t         Param_Save(void);          /* 0 = 成功，非 0 = 擦写失败 */
+/**
+  * @brief  从 Flash 载入参数到 RAM
+  * @return 0=成功，非 0=Flash 内容无效
+  */
 uint8_t         Param_Load(void);          /* 0 = 成功，非 0 = Flash 内容无效 */
+/**
+  * @brief  判断 Flash 中是否存在有效参数
+  * @return 1=存在有效参数，0=无
+  */
 uint8_t         Param_IsStored(void);      /* 1 表示 Flash 里有一份有效参数 */
+/**
+  * @brief  计算参数数据的 CRC32 校验值
+  * @param  data 数据缓冲区
+  * @param  length 数据长度
+  * @return CRC32 校验值
+  */
 uint32_t        Param_Crc32(const uint8_t *data, uint32_t length);
 
 #ifdef __cplusplus
