@@ -217,7 +217,7 @@ Python 双后端一致性 12/12、假固件端到端 9/9。
 
 ## 许可证
 
-本项目采用 [MIT 许可证](LICENSE)，Copyright © 2026 SMART_ROS_ROBOT contributors。
+本项目采用 [MIT 许可证](LICENSE)，Copyright (c) 2026 小兔糖糖_OvO (rabbitc999)。第三方组件（STM32 HAL / CMSIS 等）保留各自许可。
 
 简单说：可以自由使用、修改、商用、闭源分发，**唯一义务是保留版权声明与许可声明**。
 软件按「原样」提供、不带任何担保。让机器人动起来之前，请自行确认安全边界与硬件限位
