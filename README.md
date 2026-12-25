@@ -1,4 +1,4 @@
-# ROS2智能轮式机器人（SMART_ROS_ROBOT）
+# ROS2智能轮式机器人
 
 **STM32F407 + RDK X5 的 ROS 机器人框架。**
 
